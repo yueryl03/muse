@@ -1,6 +1,6 @@
 # Architecture
 
-Muse is a creative studio for agencies and brand teams. A user files a campaign brief, reviews a structured creative direction, and later generates, compares, and files marketing assets. This document defines the system that later milestones implement. Milestone 1 ships the interface and the API mode flag only.
+Muse is a creative studio for agencies and brand teams. A user files a campaign brief, reviews a structured creative direction, and later generates, compares, and files marketing assets. This document defines the system. Milestone 1 shipped the interface and the mode flag. Milestone 2 adds the schema, campaign and reference APIs, stored plans, and durable job rows. Provider calls stay in later milestones.
 
 ## System context
 
@@ -176,6 +176,10 @@ Interfaces, implemented in later milestones:
 - `Evaluator.evaluate(request) -> Evaluation`
 - `SpeechProvider`, optional, mock until configured
 
+### OpenRouter stills
+
+Seedream stills in this milestone go through OpenRouter, not the Ark image endpoint. The adapter sends `POST {OPENROUTER_BASE_URL}/images` with `model`, `prompt`, and `response_format: url`. The default model is `bytedance-seed/seedream-5-5`. A `url` is downloaded and a `b64_json` value is decoded. Negative prompts and reference images stay on the plan and are not sent, because this call does not document those fields. Cost is stored only when the response includes `usage.cost` or `cost`. FLUX.2 pro is not configured: a live job whose model id contains `flux` is refused rather than rewritten to Seedream.
+
 ### Ark image and video
 
 Region is the base URL.
@@ -220,7 +224,7 @@ The API writes JSON logs to stdout: time, level, request id, path, status, and d
 
 1. Design system and demo studio. This document and the mode endpoint.
 2. Schema, campaign and asset APIs, job rows.
-3. Seedream and FLUX.2 pro, image gallery, progress.
+3. Seedream stills through OpenRouter, image gallery, progress. FLUX.2 pro remains unconfigured.
 4. Planner, prompt agent, router, approval gate, workflow events.
 5. Evaluator, comparison, human feedback, benchmark script writing CSV and JSON.
 6. Retry, timeout, idempotency, rate limits, spend caps, content checks, usage rows, monitoring from recorded data, Compose hardening.

@@ -7,9 +7,9 @@ Muse is a standalone creative studio that turns a product brief into campaign as
 | Milestone | Scope | State |
 | --- | --- | --- |
 | 1 | Architecture, design system, landing, dashboard, creative workspace, preview routes | Complete |
-| 2 | Campaign, asset, and job APIs with PostgreSQL | Not started |
-| 3 | Seedream and FLUX.2 pro image generation | Not started |
-| 4 | Creative planning, prompt construction, routing, approval | Not started |
+| 2 | Campaign, asset, and job APIs with PostgreSQL | Complete |
+| 3 | Seedream stills through OpenRouter, gallery, and job progress. FLUX.2 pro stays unconfigured | Complete |
+| 4 | Creative planning, prompt construction, routing, approval | Complete |
 | 5 | Heuristic evaluation, comparison, benchmark export | Not started |
 | 6 | Retries, spend limits, logging, Docker hardening, recorded monitoring | Not started |
 | 7 | Seedance image-to-video and optional speech | Not started |
@@ -47,8 +47,10 @@ Details live in [docs/architecture.md](docs/architecture.md) and [docs/adr](docs
 - Creative plans are local sample directions. No planner model is called.
 - Approving a plan does not start generation.
 - Generation, comparison, video, library, and monitoring routes explain the next milestone. Monitoring does not invent production charts.
-- PostgreSQL and Redis are defined in Compose. The API does not query them yet.
-- Seedream, FLUX, Seedance, and LLM adapters are documented, not implemented.
+- PostgreSQL stores campaigns, plans, uploads, workflows, and job rows. Redis is defined in Compose and still unused.
+- Seedance and the planner and evaluator are documented, not implemented.
+- FLUX.2 pro is not called. A live request for a FLUX model is refused.
+- `POST /v1/generations` stores a job and, after the response is committed, runs the image provider. Demo mode draws a labelled sample. Live mode calls OpenRouter Seedream and fails closed without `OPENROUTER_API_KEY`. Approval still does not start a job.
 
 ## Suggested commit
 
@@ -58,6 +60,32 @@ Add the Muse architecture and the Milestone 1 studio.
 Document the workflow, provider boundaries, and demo mode, and ship the landing page, dashboard, and creative workspace with labelled sample data.
 ```
 
+## Milestone 2 deliverables
+
+- SQLAlchemy models and the Alembic migration for workspaces, campaigns, references, plans, prompts, workflows, jobs, assets, evaluations, feedback, and usage
+- Campaign create, read, and update, with one seeded workspace
+- Reference uploads checked for JPEG, PNG, or WebP type, signature, and size
+- Creative plans stored and approved without calling a planner
+- Generation requests stored as queued jobs, keyed by `Idempotency-Key`, with cancel
+- Asset list over stored rows
+- The studio reads and saves campaigns through the API when it is reachable
+
+## Milestone 3 deliverables
+
+- Demo image provider that writes a PNG labelled Sample, with `origin = sample` and `cost_source = simulated`
+- Live stills through OpenRouter `POST /images` for `bytedance-seed/seedream-5-5`, using the URL or `b64_json` from the response
+- Approved plans only. A missing key, a FLUX model, video, or the spend ceiling refuses the request before a job row is created
+- One background run per new job. The campaign moves from ready to generating, then to review, or to failed when the live call fails
+- `GET /v1/assets/{id}/file` and a generation page that polls job status and shows Live or Sample on the file
+
+## Milestone 4 deliverables
+
+- Demo drafts a labelled sample direction and does not call the planner
+- Live drafts call the configured OpenAI-compatible chat model and fail closed without `LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_MODEL`
+- The router selects Seedream through OpenRouter. The planner does not choose FLUX, and the OpenRouter still call still omits a negative prompt
+- A person approves the plan. Approval writes a workflow event and does not start generation
+- The planner may revise a direction at most twice
+
 ## Next
 
-Milestone 2: SQLAlchemy models, migrations, campaign and asset APIs, validated uploads, and durable job records.
+Milestone 5: heuristic evaluation, comparison, and benchmark export.

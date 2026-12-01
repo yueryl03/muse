@@ -47,7 +47,9 @@ export type ModelRecommendation = {
 };
 
 export type CreativePlan = {
-  origin: "sample";
+  id?: string;
+  version?: number;
+  origin: "sample" | "live";
   status: PlanStatus;
   concept: string;
   rationale: string;
@@ -90,6 +92,8 @@ export type Campaign = {
   assets: SampleAsset[];
   plan: CreativePlan;
   activity: ActivityItem[];
+  revisionsUsed?: number;
+  revisionsMax?: number;
 };
 
 export type CampaignDraft = Omit<

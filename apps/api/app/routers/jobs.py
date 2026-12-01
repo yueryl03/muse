@@ -1,0 +1,179 @@
+from decimal import Decimal
+
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request, Response
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from app.deps import SessionDep
+from app.images import GenerationError, execute_generation, provider_for, recorded_spend
+from app.models import Campaign, CreativePlan, GenerationJob, ReferenceAsset, new_id, utcnow
+from app.schemas import GenerationIn, JobOut, job_out
+
+router = APIRouter(prefix="/v1")
+
+CANCELLABLE = {"queued", "running"}
+TERMINAL = {"succeeded", "failed", "timed_out"}
+
+
+@router.get("/jobs", response_model=list[JobOut])
+def list_jobs(
+    session: SessionDep,
+    campaign_id: str | None = None,
+    limit: int = 20,
+) -> list[JobOut]:
+    bounded = min(max(limit, 1), 50)
+    query = select(GenerationJob).order_by(GenerationJob.created_at.desc()).limit(bounded)
+    if campaign_id:
+        query = query.where(GenerationJob.campaign_id == campaign_id)
+    return [job_out(row) for row in session.scalars(query).all()]
+
+
+@router.post("/generations", response_model=JobOut)
+def create_generation(
+    body: GenerationIn,
+    response: Response,
+    session: SessionDep,
+    request: Request,
+    background: BackgroundTasks,
+    idempotency_key: str = Header(alias="Idempotency-Key"),
+) -> JobOut:
+    key = idempotency_key.strip()
+    if not key or len(key) > 200:
+        raise HTTPException(
+            status_code=422,
+            detail="Send an Idempotency-Key header of 1 to 200 characters.",
+        )
+    existing = session.scalar(
+        select(GenerationJob).where(GenerationJob.idempotency_key == key)
+    )
+    if existing is not None:
+        response.status_code = 200
+        return job_out(existing)
+
+    campaign = session.get(Campaign, body.campaign_id)
+    if campaign is None:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+    if body.modality != "image":
+        raise HTTPException(status_code=409, detail="Only still images can be generated in this milestone.")
+    _require_approved(session, campaign)
+    if body.reference_asset_ids:
+        found = set(
+            session.scalars(
+                select(ReferenceAsset.id).where(
+                    ReferenceAsset.campaign_id == campaign.id,
+                    ReferenceAsset.id.in_(body.reference_asset_ids),
+                )
+            ).all()
+        )
+        if found != set(body.reference_asset_ids):
+            raise HTTPException(
+                status_code=422,
+                detail="Reference images must belong to this campaign.",
+            )
+    settings = request.app.state.settings
+    if "flux" in body.model_id.lower() and settings.mode == "live":
+        raise HTTPException(
+            status_code=409,
+            detail="FLUX.2 pro is not configured. Live stills use Seedream through OpenRouter.",
+        )
+    try:
+        provider_for(settings)
+    except GenerationError as exc:
+        raise HTTPException(status_code=409, detail=exc.message) from exc
+    if settings.mode == "live":
+        spent = recorded_spend(session)
+        if spent >= Decimal(str(settings.muse_spend_limit_usd)):
+            raise HTTPException(
+                status_code=409,
+                detail="This workspace has reached its live spend limit.",
+            )
+    active = session.scalar(
+        select(GenerationJob.id).where(
+            GenerationJob.campaign_id == campaign.id,
+            GenerationJob.status.in_(("queued", "running")),
+        )
+    )
+    if active is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="A generation is already running for this campaign.",
+        )
+
+    job = GenerationJob(
+        id=new_id(),
+        campaign_id=campaign.id,
+        workflow_id=campaign.workflow.id if campaign.workflow is not None else None,
+        idempotency_key=key,
+        provider="OpenRouter" if settings.mode == "live" else body.provider,
+        model_id=(
+            settings.openrouter_image_model.strip() or "bytedance-seed/seedream-5-5"
+            if settings.mode == "live"
+            else body.model_id
+        ),
+        modality=body.modality,
+        status="queued",
+        prompt_snapshot=body.prompt_snapshot,
+        parameters=body.parameters,
+        reference_asset_ids=list(body.reference_asset_ids),
+        attempt=0,
+        max_attempts=3,
+        created_at=utcnow(),
+    )
+    session.add(job)
+    try:
+        session.flush()
+    except IntegrityError:
+        session.rollback()
+        raced = session.scalar(
+            select(GenerationJob).where(GenerationJob.idempotency_key == key)
+        )
+        if raced is None:
+            raise
+        response.status_code = 200
+        return job_out(raced)
+    session.commit()
+    if settings.muse_auto_generate:
+        background.add_task(
+            execute_generation,
+            job.id,
+            request.app.state.session_factory,
+            settings,
+            request.app.state.storage,
+        )
+    response.status_code = 201
+    return job_out(job)
+
+
+def _require_approved(session: SessionDep, campaign: Campaign) -> None:
+    plan = session.scalar(
+        select(CreativePlan)
+        .where(CreativePlan.campaign_id == campaign.id, CreativePlan.status == "approved")
+        .order_by(CreativePlan.version.desc())
+    )
+    if plan is None or campaign.status not in {"ready", "review", "delivered", "generating", "failed"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Approve the creative plan before generating an image.",
+        )
+
+
+@router.get("/jobs/{job_id}", response_model=JobOut)
+def get_job(job_id: str, session: SessionDep) -> JobOut:
+    job = session.get(GenerationJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return job_out(job)
+
+
+@router.post("/jobs/{job_id}/cancel", response_model=JobOut)
+def cancel_job(job_id: str, session: SessionDep) -> JobOut:
+    job = session.get(GenerationJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if job.status in TERMINAL:
+        raise HTTPException(status_code=409, detail="This job has already finished.")
+    if job.status in CANCELLABLE:
+        job.status = "cancelled"
+        job.finished_at = utcnow()
+        session.flush()
+    return job_out(job)

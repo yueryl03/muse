@@ -1,26 +1,83 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { AssetFrame } from "@/components/studio/asset-frame";
 import { primaryClass, secondaryClass } from "@/components/studio/buttons";
 import { AreaField } from "@/components/studio/fields";
 import { PageHeader } from "@/components/studio/page-header";
 import { StatusPill } from "@/components/studio/status-pill";
 import { EmptyState } from "@/components/studio/empty-state";
+import { Skeleton } from "@/components/studio/skeleton";
+import { assetFileUrl, fetchAssets, type ApiAsset } from "@/lib/api";
 import { FORMAT_LABEL, formatMoney, styleName } from "@/lib/format";
 import { useStudio } from "@/lib/studio-store";
-import type { CreativePlan, GenerationPrompt } from "@/lib/types";
+import type { CampaignStatus, CreativePlan, GenerationPrompt } from "@/lib/types";
+
+function directionLede(status: CampaignStatus, persisted: boolean, origin: "sample" | "live") {
+  if (!persisted) {
+    return "Sample creative direction. Written in the browser from the brief. No model was called.";
+  }
+  if (origin === "live" && status !== "generating" && status !== "review" && status !== "delivered" && status !== "failed") {
+    return "This direction was drafted by the planner. Approval does not start generation.";
+  }
+  if (status === "review" || status === "delivered") {
+    return "Images for this product are saved and ready to review.";
+  }
+  if (status === "generating") return "An image is generating for this product.";
+  if (status === "failed") return "The last image for this product was not saved.";
+  return "Sample creative direction, saved with the brief. No model was called.";
+}
 
 export function CreativeDirector() {
   const params = useParams<{ id: string }>();
-  const { campaigns, updatePlan, approvePlan } = useStudio();
+  const { campaigns, updatePlan, approvePlan, revisePlan, persisted, ready } = useStudio();
   const campaign = campaigns.find((item) => item.id === params.id);
+  const [revisionNote, setRevisionNote] = useState("");
+  const [revising, setRevising] = useState(false);
+  const [revisionError, setRevisionError] = useState("");
+  const [images, setImages] = useState<ApiAsset[]>([]);
+  const [imagesReady, setImagesReady] = useState(false);
+
+  useEffect(() => {
+    const campaignId = campaign?.id;
+    if (!campaignId || !persisted) {
+      setImages([]);
+      setImagesReady(!persisted);
+      return;
+    }
+    let cancel = false;
+    setImagesReady(false);
+    fetchAssets(campaignId)
+      .then((rows) => {
+        if (cancel) return;
+        setImages(rows.filter((row) => row.kind === "image"));
+        setImagesReady(true);
+      })
+      .catch(() => {
+        if (!cancel) setImagesReady(true);
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [campaign?.id, persisted]);
+
+  if (!ready) {
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-4 w-24" />
+        <Skeleton className="h-10 w-72" />
+        <Skeleton className="h-40 w-full" />
+      </div>
+    );
+  }
 
   if (!campaign) {
     return (
       <EmptyState
         title="This campaign is not in the studio."
-        body="It may have been cleared with this browser session."
+        body="Check the studio list for the current campaigns."
         action={
           <Link href="/studio" className={secondaryClass()}>
             Back to studio
@@ -48,11 +105,47 @@ export function CreativeDirector() {
       <PageHeader
         eyebrow="Creative direction"
         title={campaign.name}
-        lede="Sample creative direction. Written in the browser from the brief. No model was called."
+        lede={directionLede(campaign.status, persisted, plan.origin)}
         action={<StatusPill status={campaign.status} />}
       />
 
-      <div className="mt-8 grid gap-10 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
+      <section className="mt-8">
+        <h2 className="font-display text-2xl tracking-tight">Images</h2>
+        {!imagesReady ? (
+          <Skeleton className="mt-6 h-64 w-full max-w-sm" />
+        ) : images.length ? (
+          <ul className="mt-6 grid gap-8 sm:grid-cols-2 lg:grid-cols-3">
+            {images.map((image) => (
+              <li key={image.id}>
+                <AssetFrame
+                  src={assetFileUrl(image.id)}
+                  title={campaign.name}
+                  meta={`${image.width ?? "—"}×${image.height ?? "—"}`}
+                  origin={image.origin === "live" ? "live" : "sample"}
+                />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-4 max-w-xl text-sm leading-6 text-ink-muted">
+            No image is stored for this product yet.
+            {persisted && plan.status === "approved" ? (
+              <>
+                {" "}
+                <Link
+                  href={`/studio/generation?campaign=${campaign.id}`}
+                  className="text-bronze underline underline-offset-4"
+                >
+                  Generate an image
+                </Link>
+                .
+              </>
+            ) : null}
+          </p>
+        )}
+      </section>
+
+      <div className="mt-10 grid gap-10 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
         <aside className="border border-line bg-elevated p-5">
           <h2 className="text-xs tracking-[0.16em] text-bronze uppercase">Brief</h2>
           <dl className="mt-4 space-y-4 text-sm">
@@ -169,8 +262,9 @@ export function CreativeDirector() {
                   }
                 />
                 <p className="text-xs leading-5 text-ink-muted">
-                  Sample negative prompt. A live adapter sends it only when that
-                  model documents the field.
+                  {plan.origin === "live" && !prompt.negativePrompt
+                    ? "This model does not take a negative prompt, so none is stored."
+                    : "A sample negative prompt. A live adapter sends it only when that model documents the field."}
                 </p>
               </div>
             ))}
@@ -186,8 +280,20 @@ export function CreativeDirector() {
             </button>
             {plan.status === "approved" ? (
               <p className="text-sm text-ink-muted">
-                Approved in this browser. Image generation is not connected, so
-                no provider was called.
+                {persisted ? (
+                  <>
+                    Approved and saved.{" "}
+                    <Link
+                      href={`/studio/generation?campaign=${campaign.id}`}
+                      className="text-bronze underline underline-offset-4"
+                    >
+                      Open generation
+                    </Link>
+                    . Starting an image is a separate step.
+                  </>
+                ) : (
+                  "Approved in this browser. Save the brief to the studio before generating an image."
+                )}
               </p>
             ) : (
               <p className="text-sm text-ink-muted">
@@ -195,8 +301,74 @@ export function CreativeDirector() {
               </p>
             )}
           </div>
+          {persisted && plan.id ? (
+            <RevisionControl
+              used={campaign.revisionsUsed ?? 0}
+              max={campaign.revisionsMax ?? 2}
+              note={revisionNote}
+              pending={revising}
+              error={revisionError}
+              onNote={setRevisionNote}
+              onRevise={async () => {
+                setRevising(true);
+                setRevisionError("");
+                try {
+                  await revisePlan(campaign.id, revisionNote);
+                  setRevisionNote("");
+                } catch (cause) {
+                  setRevisionError(
+                    cause instanceof Error ? cause.message : "The direction could not be revised.",
+                  );
+                } finally {
+                  setRevising(false);
+                }
+              }}
+            />
+          ) : null}
         </div>
       </div>
+    </div>
+  );
+}
+
+function RevisionControl({
+  used,
+  max,
+  note,
+  pending,
+  error,
+  onNote,
+  onRevise,
+}: {
+  used: number;
+  max: number;
+  note: string;
+  pending: boolean;
+  error: string;
+  onNote: (value: string) => void;
+  onRevise: () => void;
+}) {
+  const remaining = Math.max(max - used, 0);
+  return (
+    <div className="space-y-3 border-t border-line pt-6">
+      <p className="text-sm text-ink-muted">
+        {remaining > 0
+          ? `${remaining} of ${max} planner revisions remaining. A revision does not generate an image.`
+          : "This direction has already been revised twice."}
+      </p>
+      {remaining > 0 ? (
+        <>
+          <AreaField
+            label="Revision note"
+            value={note}
+            onChange={(event) => onNote(event.target.value)}
+          />
+          <button type="button" className={secondaryClass()} disabled={pending} onClick={onRevise}>
+            {pending ? "Revising…" : "Revise direction"}
+          </button>
+        </>
+      ) : null}
+      {error ? <p className="text-sm text-ink">{error}</p> : null}
     </div>
   );
 }

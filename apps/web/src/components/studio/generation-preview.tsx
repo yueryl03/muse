@@ -1,41 +1,294 @@
 "use client";
 
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { AssetFrame } from "@/components/studio/asset-frame";
+import { primaryClass, secondaryClass } from "@/components/studio/buttons";
+import { AreaField, ChoiceField } from "@/components/studio/fields";
 import { PageHeader } from "@/components/studio/page-header";
 import { Skeleton } from "@/components/studio/skeleton";
+import {
+  ApiError,
+  assetFileUrl,
+  cancelJob,
+  createGeneration,
+  fetchAssets,
+  fetchJob,
+  fetchJobs,
+  type ApiAsset,
+  type ApiJob,
+} from "@/lib/api";
 import { useStudio } from "@/lib/studio-store";
+import type { CampaignStatus } from "@/lib/types";
+
+const openStatuses = new Set(["queued", "running"]);
+const startable = new Set<CampaignStatus>([
+  "ready",
+  "review",
+  "delivered",
+  "generating",
+  "failed",
+]);
+
+const statusCopy: Record<string, string> = {
+  queued: "Queued. The image has not started yet.",
+  running: "Generating. The file is saved only after the provider returns it.",
+  succeeded: "Saved.",
+  failed: "The image was not saved.",
+  timed_out: "The provider timed out. No sample was substituted.",
+  cancelled: "Cancelled before a file was saved.",
+};
 
 export function GenerationPreview() {
-  const { campaigns } = useStudio();
-  const asset = campaigns.flatMap((campaign) => campaign.assets)[0];
+  const params = useSearchParams();
+  const requested = params.get("campaign") ?? "";
+  const { campaigns, persisted, ready, reload } = useStudio();
+  const [campaignId, setCampaignId] = useState(requested);
+  const [prompt, setPrompt] = useState("");
+  const [job, setJob] = useState<ApiJob | null>(null);
+  const [assets, setAssets] = useState<ApiAsset[]>([]);
+  const [mode, setMode] = useState<"demo" | "live" | "unknown">("unknown");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const eligible = campaigns.filter(
+    (campaign) => campaign.plan.status === "approved" && startable.has(campaign.status),
+  );
+  const selected =
+    campaigns.find((campaign) => campaign.id === campaignId) ?? eligible[0] ?? null;
+
+  useEffect(() => {
+    if (requested) setCampaignId(requested);
+  }, [requested]);
+
+  useEffect(() => {
+    if (!campaignId && eligible[0]) setCampaignId(eligible[0].id);
+  }, [campaignId, eligible]);
+
+  useEffect(() => {
+    const campaign = campaigns.find((item) => item.id === selected?.id);
+    if (!campaign) return;
+    setPrompt(campaign.plan.prompts[0]?.positivePrompt ?? "");
+  }, [campaigns, selected?.id]);
+
+  useEffect(() => {
+    const base = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+    const controller = new AbortController();
+    fetch(`${base}/v1/mode`, { signal: controller.signal })
+      .then((response) => (response.ok ? response.json() : Promise.reject()))
+      .then((body: { mode?: string }) => {
+        setMode(body.mode === "live" ? "live" : "demo");
+      })
+      .catch(() => setMode("unknown"));
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!selected || !persisted) return;
+    let cancel = false;
+    Promise.all([fetchJobs(selected.id), fetchAssets(selected.id)])
+      .then(([jobs, rows]) => {
+        if (cancel) return;
+        setJob(jobs[0] ?? null);
+        setAssets(rows.filter((row) => row.kind === "image"));
+        setError("");
+      })
+      .catch((cause) => {
+        if (!cancel) setError(cause instanceof ApiError ? cause.message : "Jobs could not be loaded.");
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [selected?.id, persisted]);
+
+  useEffect(() => {
+    if (!job || !openStatuses.has(job.status)) return;
+    const timer = setInterval(() => {
+      fetchJob(job.id)
+        .then((next) => {
+          setJob(next);
+          if (!openStatuses.has(next.status)) {
+            fetchAssets(next.campaign_id)
+              .then((rows) => setAssets(rows.filter((row) => row.kind === "image")))
+              .catch(() => undefined);
+            reload().catch(() => undefined);
+          }
+        })
+        .catch((cause) => {
+          setError(cause instanceof ApiError ? cause.message : "The job could not be refreshed.");
+        });
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [job, reload]);
+
+  async function start() {
+    if (!selected || !prompt.trim()) return;
+    const first = selected.plan.prompts[0];
+    setBusy(true);
+    setError("");
+    try {
+      const created = await createGeneration(
+        {
+          campaign_id: selected.id,
+          provider: first?.provider || "OpenRouter",
+          model_id: first?.modelId || "bytedance-seed/seedream-5-5",
+          modality: "image",
+          prompt_snapshot: prompt.trim(),
+        },
+        crypto.randomUUID(),
+      );
+      setJob(created);
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "The image could not be started.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancel() {
+    if (!job) return;
+    setBusy(true);
+    setError("");
+    try {
+      setJob(await cancelJob(job.id));
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "The job could not be cancelled.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const latest = assets[0];
+  const running = job != null && openStatuses.has(job.status);
+  const approved = selected?.plan.status === "approved" && selected != null && startable.has(selected.status);
+  const lede =
+    mode === "live"
+      ? "Seedream stills run through OpenRouter after you start a job. Approval does not start generation."
+      : "Demo mode draws a labelled sample. Approval does not start generation.";
+
+  if (!ready) {
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-4 w-24" />
+        <Skeleton className="h-10 w-72" />
+        <Skeleton className="h-80 w-full" />
+      </div>
+    );
+  }
 
   return (
     <div>
-      <PageHeader
-        eyebrow="Generation"
-        title="Image studio"
-        lede="Live image generation connects in a later milestone. The frame below is a labelled sample."
-      />
-      <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1.2fr)_minmax(260px,0.6fr)]">
-        {asset ? (
-          <AssetFrame
-            still={asset.still}
-            title={asset.title}
-            meta={`${asset.modelId} · ${asset.ratio}`}
-          />
-        ) : null}
-        <div className="space-y-4">
-          <p className="text-xs tracking-[0.14em] text-bronze uppercase">
-            Generation progress
-          </p>
-          <Skeleton className="h-3 w-full" />
-          <Skeleton className="h-3 w-2/3" />
-          <p className="text-sm leading-6 text-ink-muted">
-            Progress, cancellation, and regeneration appear here when a job is
-            running. No job is queued in this milestone.
-          </p>
+      <PageHeader eyebrow="Generation" title="Image studio" lede={lede} />
+      {!persisted ? (
+        <p className="mt-8 text-sm leading-6 text-ink-muted">
+          This browser is keeping the brief locally. Image generation runs when the studio API is reachable.
+        </p>
+      ) : (
+        <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1.2fr)_minmax(260px,0.6fr)]">
+          <div className="space-y-6">
+            {latest ? (
+              <AssetFrame
+                src={assetFileUrl(latest.id)}
+                title={selected?.name ?? "Generated still"}
+                meta={`${latest.width ?? "—"}×${latest.height ?? "—"}`}
+                origin={latest.origin === "live" ? "live" : "sample"}
+              />
+            ) : (
+              <div className="flex aspect-[4/5] items-center justify-center border border-line bg-bronze-soft px-6 text-center text-sm leading-6 text-ink-muted">
+                No image is stored for this campaign yet.
+              </div>
+            )}
+            {assets.length > 1 ? (
+              <ul className="grid grid-cols-3 gap-3">
+                {assets.slice(1, 4).map((asset) => (
+                  <li key={asset.id}>
+                    <AssetFrame
+                      src={assetFileUrl(asset.id)}
+                      title="Earlier still"
+                      meta={asset.origin === "live" ? "Live" : "Sample"}
+                      origin={asset.origin === "live" ? "live" : "sample"}
+                    />
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+          <div className="space-y-5">
+            <ChoiceField
+              label="Campaign"
+              value={selected?.id ?? ""}
+              onChange={setCampaignId}
+              options={
+                eligible.length
+                  ? eligible.map((campaign) => ({ value: campaign.id, label: campaign.name }))
+                  : [{ value: "", label: "No approved campaign" }]
+              }
+            />
+            <AreaField
+              label="Generation prompt"
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+            />
+            <p className="text-xs leading-5 text-ink-muted">
+              The negative prompt stays on the plan. This call sends the generation prompt only.
+            </p>
+            <div className="space-y-2">
+              <p className="text-xs tracking-[0.14em] text-bronze uppercase">Generation progress</p>
+              <div className="h-1 bg-line">
+                <div
+                  className={`h-full bg-bronze ${running ? "w-2/3 animate-pulse" : job?.status === "succeeded" ? "w-full" : "w-1/4"}`}
+                />
+              </div>
+              <p className="text-sm leading-6 text-ink">
+                {job ? (statusCopy[job.status] ?? job.status) : "No job is running."}
+                {job?.status === "succeeded" && selected ? (
+                  <>
+                    {" "}
+                    <Link
+                      href={`/studio/campaigns/${selected.id}`}
+                      className="text-bronze underline underline-offset-4"
+                    >
+                      View {selected.name}
+                    </Link>
+                    .
+                  </>
+                ) : null}
+              </p>
+              {job?.error_message ? (
+                <p className="text-sm leading-6 text-ink-muted">{job.error_message}</p>
+              ) : null}
+              {job ? (
+                <p className="text-xs leading-5 text-ink-muted">
+                  {job.provider} · {job.model_id}
+                  {job.cost_source ? ` · ${job.cost_source}` : ""}
+                </p>
+              ) : null}
+            </div>
+            {error ? <p className="text-sm leading-6 text-ink">{error}</p> : null}
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                className={primaryClass()}
+                disabled={!approved || busy || running || !prompt.trim()}
+                onClick={start}
+              >
+                Generate image
+              </button>
+              {running ? (
+                <button type="button" className={secondaryClass()} disabled={busy} onClick={cancel}>
+                  Cancel
+                </button>
+              ) : null}
+            </div>
+            {!approved ? (
+              <p className="text-sm leading-6 text-ink-muted">
+                Approve the creative plan before generating an image. Approval does not start the job.
+              </p>
+            ) : null}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

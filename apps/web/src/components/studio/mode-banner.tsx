@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 const demoCopy = "Demo mode. Sample assets, not live model output.";
 const liveCopy =
-  "Live mode. Provider calls use the configured APIs. This studio still shows sample campaign data.";
+  "Live mode. Seedream stills use OpenRouter. Sample output stays labelled Sample.";
 
 export function ModeBanner() {
   const [copy, setCopy] = useState(demoCopy);

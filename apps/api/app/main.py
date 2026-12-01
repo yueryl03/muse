@@ -1,16 +1,49 @@
 import time
 import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import Settings, get_settings
+from app.db import make_engine, make_session_factory
 from app.logging_config import log
+from app.routers import assets, campaigns, jobs
+from app.seed import seed_sample_campaigns, seed_workspace
+from app.storage import LocalStorage
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    factory = app.state.session_factory
+    if factory is not None:
+        session = factory()
+        try:
+            seed_workspace(session)
+            if app.state.settings.mode == "demo" and app.state.settings.muse_seed_samples:
+                seed_sample_campaigns(session)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+    yield
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
-    app = FastAPI(title="Muse API", version="0.1.0")
+    app = FastAPI(title="Muse API", version="0.2.0", lifespan=lifespan)
+    app.state.settings = settings
+    app.state.storage = LocalStorage(Path(settings.storage_dir))
+    if settings.database_url:
+        engine = make_engine(settings.database_url)
+        app.state.engine = engine
+        app.state.session_factory = make_session_factory(engine)
+    else:
+        app.state.engine = None
+        app.state.session_factory = None
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -40,6 +73,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         response.headers["x-request-id"] = request_id
         return response
+
+    app.include_router(campaigns.router)
+    app.include_router(jobs.router)
+    app.include_router(assets.router)
 
     @app.get("/health")
     def health() -> dict[str, str]:

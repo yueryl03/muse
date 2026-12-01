@@ -16,15 +16,15 @@ Campaign production still splits the brief, the art direction, the prompt, and t
 
 ## What you can do today
 
-Milestone 1 is the studio interface in **demo mode**:
+Milestone 2 keeps the studio in **demo mode** and stores the work:
 
 - A marketing page and an Open Studio entry
-- A project dashboard with sample campaigns, assets, activity, and costs marked simulated
-- A campaign brief with style presets, ratio, format, and budget
-- A creative-direction workspace that can be edited and approved locally
+- A project dashboard whose campaigns are read from the API
+- A campaign brief with style presets, ratio, format, budget, and checked reference uploads
+- A creative-direction workspace that can be edited and approved, and saved with the brief
 - Preview routes for generation, model comparison, video, the asset library, and monitoring
 
-Approving a plan does not call a model. Sample pictures are compositions built for the demo, and each one is marked Sample.
+Approving a plan does not call a model and does not start a provider job. Sample pictures are compositions built for the demo, and each one is marked Sample. Spend and latency on the dashboard stay simulated.
 
 ## Architecture
 
@@ -60,7 +60,7 @@ stateDiagram-v2
 ## Stack
 
 - Next.js, TypeScript, Tailwind CSS, shadcn/ui, Framer Motion, Lucide, Recharts
-- FastAPI, Pydantic, SQLAlchemy (from Milestone 2)
+- FastAPI, Pydantic, SQLAlchemy, Alembic
 - PostgreSQL and Redis
 - Docker Compose
 
@@ -77,6 +77,7 @@ cd apps/api
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+alembic upgrade head
 uvicorn app.main:app --reload --port 8000
 
 cd ../web
@@ -86,7 +87,7 @@ npm run dev
 
 The studio is at [http://localhost:3000](http://localhost:3000). The API is at [http://localhost:8000/health](http://localhost:8000/health) and [http://localhost:8000/v1/mode](http://localhost:8000/v1/mode).
 
-Leave `MUSE_MODE=demo`. Demo mode does not call paid APIs.
+`alembic upgrade head` needs PostgreSQL. The URL in `.env.example` points at `localhost`, which matches Compose's published port. Leave `MUSE_MODE=demo`. Demo mode does not call paid APIs. On an empty database it inserts the sample campaigns.
 
 ## Docker
 
@@ -95,7 +96,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Compose starts the web app, the API, PostgreSQL, and Redis. Milestone 1 does not migrate a schema or enqueue jobs. The database and cache are there so the next milestone can use them.
+Compose starts the web app, the API, PostgreSQL, and Redis. The API container runs `alembic upgrade head` before it serves traffic. Uploaded references are stored in the `api_storage` volume. Redis is still unused until a worker starts calling providers.
 
 ## Environment
 
@@ -114,8 +115,11 @@ Compose starts the web app, the API, PostgreSQL, and Redis. Milestone 1 does not
 | `LLM_API_KEY` | Key for that host. |
 | `LLM_MODEL` | Planner model id. |
 | `LLM_VISION_MODEL` | Multimodal evaluator model id. |
-| `DATABASE_URL` | PostgreSQL URL, used from Milestone 2. |
+| `DATABASE_URL` | PostgreSQL URL. Required for campaign, upload, and job routes. |
 | `REDIS_URL` | Redis URL, used when the worker starts. |
+| `MUSE_MAX_UPLOAD_BYTES` | Maximum reference upload size. Default 8000000. |
+| `STORAGE_DIR` | Directory for reference files. Default `storage`. |
+| `MUSE_SEED_SAMPLES` | In demo mode, insert the sample campaigns when the database is empty. |
 
 Model ids in `.env.example` match the public documentation at the time of writing and should be re-checked in the vendor console before a live call. See [docs/architecture.md](docs/architecture.md) for hosts, authentication, and the cost rules.
 
@@ -125,9 +129,23 @@ Model ids in `.env.example` match the public documentation at the time of writin
 | --- | --- | --- |
 | `GET` | `/health` | 1 |
 | `GET` | `/v1/mode` | 1 |
-| Campaign, plan, job, asset, and metrics routes | | 2+ |
+| `GET`, `POST` | `/v1/campaigns` | 2 |
+| `GET`, `PATCH` | `/v1/campaigns/{id}` | 2 |
+| `POST` | `/v1/campaigns/{id}/references` | 2 |
+| `GET` | `/v1/references/{id}/file` | 2 |
+| `POST` | `/v1/campaigns/{id}/plan` | 2 |
+| `PATCH` | `/v1/plans/{id}` | 2 |
+| `POST` | `/v1/plans/{id}/approve` | 2 |
+| `POST` | `/v1/generations` | 3 |
+| `GET` | `/v1/jobs` | 3 |
+| `GET` | `/v1/jobs/{id}` | 2 |
+| `POST` | `/v1/jobs/{id}/cancel` | 2 |
+| `GET` | `/v1/assets` | 2 |
+| `GET` | `/v1/assets/{id}/file` | 3 |
 
 `GET /v1/mode` returns `{ "mode": "demo", "generation": "sample" }` or `{ "mode": "live", "generation": "live" }`.
+
+`POST /v1/generations` requires an `Idempotency-Key` header and an approved plan. A repeat of the same key returns the existing job. Demo mode saves a labelled sample. Live mode calls OpenRouter model `bytedance-seed/seedream-5-5` and refuses the request when `OPENROUTER_API_KEY` is missing. FLUX.2 pro is not called. Approving a plan does not start generation.
 
 ## Evaluation and cost
 
@@ -141,8 +159,8 @@ Latency is measured around the provider call. Cost is recorded when the provider
 - Demo and live factories are separate so sample media cannot replace a failed live call. See [docs/adr/002-demo-live-modes.md](docs/adr/002-demo-live-modes.md).
 - Vendor details stay in adapters and environment variables. See [docs/adr/003-provider-boundaries.md](docs/adr/003-provider-boundaries.md).
 
-Known limits of this milestone: no accounts, no database writes, no live generation, and no persisted upload. Reference images preview in the browser only. The monitoring page waits for recorded jobs rather than drawing a sample traffic chart.
+Known limits: no accounts, no planner, and no FLUX or Seedance calls. Reference images are stored after the type and signature checks, and they are not sent to OpenRouter. The monitoring page waits for recorded jobs rather than drawing a sample traffic chart. Comparison, video, feedback, and metrics routes are still later milestones.
 
 ## Next
 
-Image generation, agent planning, evaluation, production controls, and Seedance video follow the order in [PLAN.md](PLAN.md).
+Agent planning, evaluation, production controls, and Seedance video follow the order in [PLAN.md](PLAN.md). Milestone 4 is the creative planner.

@@ -38,6 +38,9 @@ services:
       MUSE_SPEND_LIMIT_USD: "25"
       DATABASE_URL: postgresql+psycopg://muse:muse@postgres:5432/muse
       REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /app/storage
+    volumes:
+      - api_storage:/app/storage
     depends_on:
       postgres:
         condition: service_healthy
@@ -56,3 +59,4 @@ services:
 
 volumes:
   postgres_data:
+  api_storage:

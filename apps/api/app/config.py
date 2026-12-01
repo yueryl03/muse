@@ -1,11 +1,21 @@
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_API_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = _API_ROOT.parents[1]
+_ENV_FILES = tuple(
+    str(path)
+    for path in (_REPO_ROOT / ".env", _API_ROOT / ".env")
+    if path.is_file()
+)
 
 
 class Settings(BaseSettings):
     """Runtime configuration. Secrets are read here and never sent to the browser."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=_ENV_FILES,
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -22,8 +32,15 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = ""
     llm_vision_model: str = ""
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_image_model: str = "bytedance-seed/seedream-5-5"
     database_url: str = ""
     redis_url: str = ""
+    storage_dir: str = "storage"
+    muse_max_upload_bytes: int = 8_000_000
+    muse_seed_samples: bool = True
+    muse_auto_generate: bool = True
 
     @property
     def mode(self) -> str:

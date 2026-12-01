@@ -28,7 +28,7 @@ const accepted = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 export function CampaignForm() {
   const router = useRouter();
-  const { createCampaign } = useStudio();
+  const { createCampaign, persisted } = useStudio();
   const [name, setName] = useState("");
   const [productDescription, setProductDescription] = useState("");
   const [brandIdentity, setBrandIdentity] = useState("");
@@ -38,20 +38,21 @@ export function CampaignForm() {
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>("4:5");
   const [outputFormat, setOutputFormat] = useState<OutputFormat>("still");
   const [budgetUsd, setBudgetUsd] = useState("25");
-  const [files, setFiles] = useState<{ name: string; url: string }[]>([]);
+  const [files, setFiles] = useState<{ name: string; url: string; file: File }[]>([]);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
 
   function onFiles(list: FileList | null) {
     if (!list) return;
-    const next: { name: string; url: string }[] = [];
+    const next: { name: string; url: string; file: File }[] = [];
     let skipped = false;
     for (const file of Array.from(list).slice(0, 6)) {
       if (!accepted.has(file.type) || file.size > 8_000_000) {
         skipped = true;
         continue;
       }
-      next.push({ name: file.name, url: URL.createObjectURL(file) });
+      next.push({ name: file.name, url: URL.createObjectURL(file), file });
     }
     setFiles((current) => {
       current.forEach((file) => URL.revokeObjectURL(file.url));
@@ -60,12 +61,13 @@ export function CampaignForm() {
     setNotice(
       skipped
         ? "Use JPEG, PNG, or WebP under 8MB. Other files were left out."
-        : "Previews stay in this browser and are not uploaded.",
+        : "JPEG, PNG, or WebP under 8MB. The server checks the file again.",
     );
   }
 
-  function onSubmit(event: FormEvent) {
+  async function onSubmit(event: FormEvent) {
     event.preventDefault();
+    if (pending) return;
     if (!name.trim() || !productDescription.trim()) {
       setError("Add a campaign name and a product description.");
       return;
@@ -75,19 +77,33 @@ export function CampaignForm() {
       setError("Enter a budget of zero or more.");
       return;
     }
-    const id = createCampaign({
-      name: name.trim(),
-      productDescription: productDescription.trim(),
-      brandIdentity: brandIdentity.trim(),
-      targetAudience: targetAudience.trim(),
-      marketingObjective: marketingObjective.trim(),
-      creativeStyle,
-      aspectRatio,
-      outputFormat,
-      budgetUsd: budget,
-      referenceNames: files.map((file) => file.name),
-    });
-    router.push(`/studio/campaigns/${id}`);
+    setPending(true);
+    setError("");
+    try {
+      const id = await createCampaign(
+        {
+          name: name.trim(),
+          productDescription: productDescription.trim(),
+          brandIdentity: brandIdentity.trim(),
+          targetAudience: targetAudience.trim(),
+          marketingObjective: marketingObjective.trim(),
+          creativeStyle,
+          aspectRatio,
+          outputFormat,
+          budgetUsd: budget,
+          referenceNames: files.map((file) => file.name),
+        },
+        files.map((file) => file.file),
+      );
+      router.push(`/studio/campaigns/${id}`);
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "The brief could not be saved.",
+      );
+      setPending(false);
+    }
   }
 
   return (
@@ -95,7 +111,11 @@ export function CampaignForm() {
       <PageHeader
         eyebrow="Campaign"
         title="New campaign"
-        lede="The brief stays in this browser. Opening the direction does not call a model."
+        lede={
+          persisted
+            ? "The brief is saved in the studio. Opening the direction does not call a model."
+            : "The brief stays in this browser until the studio API is reachable. Opening the direction does not call a model."
+        }
       />
 
       <div className="mt-8 grid gap-6">
@@ -207,8 +227,8 @@ export function CampaignForm() {
       {error ? <p className="mt-6 text-sm text-danger">{error}</p> : null}
 
       <div className="mt-8">
-        <button type="submit" className={primaryClass()}>
-          Open creative direction
+        <button type="submit" className={primaryClass()} disabled={pending}>
+          {pending ? "Drafting direction…" : "Open creative direction"}
         </button>
       </div>
     </form>
