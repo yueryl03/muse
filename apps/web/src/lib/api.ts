@@ -336,3 +336,76 @@ export function fetchAssets(campaignId?: string) {
   const query = campaignId ? `?campaign_id=${encodeURIComponent(campaignId)}` : "";
   return request<ApiAsset[]>(`/v1/assets${query}`);
 }
+
+export type HeuristicScores = {
+  prompt_adherence: number;
+  product_fidelity: number;
+  brand_consistency: number;
+  composition: number;
+  aesthetic_quality: number;
+  channel_suitability: number;
+};
+
+export type ApiEvaluation = {
+  id: string;
+  asset_id: string;
+  evaluator_model: string;
+  heuristic: boolean;
+  scores: HeuristicScores;
+  mean: number;
+  passed: boolean;
+  rationale: string;
+  created_at: string;
+};
+
+export type ApiFeedback = {
+  id: string;
+  asset_id: string;
+  rating: number;
+  selected: boolean;
+  comment: string;
+  created_at: string;
+  campaign_status: string;
+  workflow_state: string | null;
+  refinement: "accepted" | "available" | "limit";
+};
+
+export type ComparisonSide = {
+  asset: ApiAsset;
+  provider: string | null;
+  model_id: string | null;
+  latency_ms: number | null;
+  cost_usd: number | null;
+  cost_source: string | null;
+  evaluation: ApiEvaluation | null;
+  feedback: {
+    id: string;
+    rating: number;
+    selected: boolean;
+    comment: string;
+  } | null;
+};
+
+export function fetchEvaluation(assetId: string) {
+  return request<ApiEvaluation>(`/v1/assets/${assetId}/evaluation`);
+}
+
+export function sendFeedback(
+  assetId: string,
+  body: { rating: number; selected: boolean; comment: string },
+) {
+  return request<ApiFeedback>(`/v1/assets/${assetId}/feedback`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function compareAssets(assetIds: string[]) {
+  return request<{ campaign_id: string; heuristic: boolean; sides: ComparisonSide[] }>(
+    "/v1/comparisons",
+    {
+      method: "POST",
+      body: JSON.stringify({ asset_ids: assetIds }),
+    },
+  );
+}

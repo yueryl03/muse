@@ -7,6 +7,7 @@ import { AssetFrame } from "@/components/studio/asset-frame";
 import { primaryClass, secondaryClass } from "@/components/studio/buttons";
 import { AreaField, ChoiceField } from "@/components/studio/fields";
 import { PageHeader } from "@/components/studio/page-header";
+import { ScoreTable } from "@/components/studio/score-table";
 import { Skeleton } from "@/components/studio/skeleton";
 import {
   ApiError,
@@ -14,9 +15,12 @@ import {
   cancelJob,
   createGeneration,
   fetchAssets,
+  fetchEvaluation,
   fetchJob,
   fetchJobs,
+  sendFeedback,
   type ApiAsset,
+  type ApiEvaluation,
   type ApiJob,
 } from "@/lib/api";
 import { useStudio } from "@/lib/studio-store";
@@ -48,6 +52,10 @@ export function GenerationPreview() {
   const [prompt, setPrompt] = useState("");
   const [job, setJob] = useState<ApiJob | null>(null);
   const [assets, setAssets] = useState<ApiAsset[]>([]);
+  const [evaluation, setEvaluation] = useState<ApiEvaluation | null>(null);
+  const [rating, setRating] = useState("4");
+  const [comment, setComment] = useState("");
+  const [reviewNote, setReviewNote] = useState("");
   const [mode, setMode] = useState<"demo" | "live" | "unknown">("unknown");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -92,6 +100,8 @@ export function GenerationPreview() {
         if (cancel) return;
         setJob(jobs[0] ?? null);
         setAssets(rows.filter((row) => row.kind === "image"));
+        setEvaluation(null);
+        setReviewNote("");
         setError("");
       })
       .catch((cause) => {
@@ -160,12 +170,58 @@ export function GenerationPreview() {
   }
 
   const latest = assets[0];
+
+  useEffect(() => {
+    if (!latest) return;
+    let cancel = false;
+    fetchEvaluation(latest.id)
+      .then((row) => {
+        if (!cancel) setEvaluation(row);
+      })
+      .catch(() => {
+        if (!cancel) setEvaluation(null);
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [latest?.id]);
+
+  async function review(selected: boolean) {
+    if (!latest) return;
+    const value = Number(rating);
+    if (!Number.isInteger(value) || value < 1 || value > 5) {
+      setError("Rate the image from 1 to 5.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await sendFeedback(latest.id, {
+        rating: value,
+        selected,
+        comment: comment.trim(),
+      });
+      setReviewNote(
+        saved.refinement === "accepted"
+          ? "Selected. The campaign is delivered."
+          : saved.refinement === "available"
+            ? "Changes requested. Edit the prompt and generate again. A weak score does not start another image."
+            : "This direction has already been revised twice. The image stays in review.",
+      );
+      await reload();
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "The review could not be saved.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const running = job != null && openStatuses.has(job.status);
   const approved = selected?.plan.status === "approved" && selected != null && startable.has(selected.status);
   const lede =
     mode === "live"
-      ? "Seedream stills run through OpenRouter after you start a job. Approval does not start generation."
-      : "Demo mode draws a labelled sample. Approval does not start generation.";
+      ? "Seedream stills run through OpenRouter after you start a job. A saved image then receives heuristic scores. Approval does not start generation."
+      : "Demo mode draws a labelled sample and sample scores. Approval does not start generation.";
 
   if (!ready) {
     return (
@@ -265,6 +321,70 @@ export function GenerationPreview() {
                 </p>
               ) : null}
             </div>
+            {latest ? (
+              <div className="space-y-3 border-t border-line pt-5">
+                <p className="text-xs tracking-[0.14em] text-bronze uppercase">Heuristic scores</p>
+                <ScoreTable scores={evaluation?.scores ?? null} mean={evaluation?.mean} />
+                <p className="text-sm leading-6 text-ink-muted">
+                  {evaluation
+                    ? evaluation.evaluator_model === "sample"
+                      ? "Sample scores. No vision model was called. These are not a measured review."
+                      : "Heuristic scores from the vision model. These are judgements, not a measured review."
+                    : "No heuristic score was recorded for this image."}
+                </p>
+                {evaluation && !evaluation.passed ? (
+                  <p className="text-sm leading-6 text-ink">
+                    The mean is below 0.70. The prompt can be revised, and another image starts only when you generate again.
+                  </p>
+                ) : null}
+                {evaluation?.rationale ? (
+                  <p className="text-sm leading-6 text-ink">{evaluation.rationale}</p>
+                ) : null}
+                <AreaField
+                  label="Review note"
+                  value={comment}
+                  onChange={(event) => setComment(event.target.value)}
+                />
+                <label className="flex flex-col gap-2 text-sm text-ink">
+                  Rating
+                  <input
+                    type="number"
+                    min={1}
+                    max={5}
+                    value={rating}
+                    onChange={(event) => setRating(event.target.value)}
+                    className="h-10 w-24 rounded-sm border border-line bg-elevated px-3"
+                  />
+                </label>
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    className={primaryClass()}
+                    disabled={busy}
+                    onClick={() => review(true)}
+                  >
+                    Select this output
+                  </button>
+                  <button
+                    type="button"
+                    className={secondaryClass()}
+                    disabled={busy}
+                    onClick={() => review(false)}
+                  >
+                    Request changes
+                  </button>
+                </div>
+                {reviewNote ? <p className="text-sm leading-6 text-ink">{reviewNote}</p> : null}
+                {assets.length > 1 ? (
+                  <Link
+                    href={`/studio/compare?campaign=${selected?.id ?? ""}`}
+                    className="text-sm text-bronze underline underline-offset-4"
+                  >
+                    Compare recorded stills
+                  </Link>
+                ) : null}
+              </div>
+            ) : null}
             {error ? <p className="text-sm leading-6 text-ink">{error}</p> : null}
             <div className="flex flex-wrap gap-3">
               <button

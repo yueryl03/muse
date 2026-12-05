@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
+from app.evaluator import settle_evaluation
 from app.logging_config import log
 from app.models import Asset, Campaign, GenerationJob, WorkflowEvent, utcnow
 from app.storage import LocalStorage
@@ -226,11 +227,19 @@ def execute_generation(
         job.cost_source = result.cost_source
         job.provider_request_id = result.provider_request_id
         job.model_id = _model_id(settings, job.model_id)
+        session.flush()
         if campaign is not None:
             session.refresh(campaign)
             campaign.status = "review"
             campaign.updated_at = utcnow()
-            _move_workflow(session, campaign, "AwaitingHumanReview", "system")
+            settle_evaluation(
+                session,
+                campaign,
+                asset_id,
+                (media_type, result.data),
+                job.prompt_snapshot,
+                settings,
+            )
         session.commit()
     finally:
         session.close()

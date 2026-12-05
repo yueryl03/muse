@@ -354,3 +354,77 @@ def campaign_out(campaign: Campaign) -> CampaignOut:
 
 def job_out(job: GenerationJob) -> JobOut:
     return JobOut.model_validate(job)
+
+
+class EvaluationOut(BaseModel):
+    id: str
+    asset_id: str
+    evaluator_model: str
+    heuristic: bool
+    scores: dict[str, float]
+    mean: float
+    passed: bool
+    rationale: str
+    created_at: datetime
+
+
+class FeedbackIn(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    selected: bool = False
+    comment: str = Field(default="", max_length=4000)
+
+    @field_validator("comment")
+    @classmethod
+    def strip_comment(cls, value: str) -> str:
+        return _strip(value)
+
+
+class FeedbackOut(BaseModel):
+    id: str
+    asset_id: str
+    rating: int
+    selected: bool
+    comment: str
+    created_at: datetime
+    campaign_status: str
+    workflow_state: str | None
+    refinement: Literal["accepted", "available", "limit"]
+
+
+class FeedbackBrief(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    rating: int
+    selected: bool
+    comment: str
+    created_at: datetime
+
+
+class ComparisonIn(BaseModel):
+    asset_ids: list[str] = Field(min_length=2, max_length=4)
+
+    @field_validator("asset_ids")
+    @classmethod
+    def strip_ids(cls, value: list[str]) -> list[str]:
+        cleaned = [item.strip() for item in value]
+        if any(not item for item in cleaned):
+            raise ValueError("Each asset id is required.")
+        return cleaned
+
+
+class ComparisonSide(BaseModel):
+    asset: AssetOut
+    provider: str | None
+    model_id: str | None
+    latency_ms: int | None
+    cost_usd: float | None
+    cost_source: str | None
+    evaluation: EvaluationOut | None
+    feedback: FeedbackBrief | None
+
+
+class ComparisonOut(BaseModel):
+    campaign_id: str
+    heuristic: bool
+    sides: list[ComparisonSide]

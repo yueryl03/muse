@@ -142,6 +142,9 @@ Model ids in `.env.example` match the public documentation at the time of writin
 | `POST` | `/v1/jobs/{id}/cancel` | 2 |
 | `GET` | `/v1/assets` | 2 |
 | `GET` | `/v1/assets/{id}/file` | 3 |
+| `GET` | `/v1/assets/{id}/evaluation` | 5 |
+| `POST` | `/v1/assets/{id}/feedback` | 5 |
+| `POST` | `/v1/comparisons` | 5 |
 
 `GET /v1/mode` returns `{ "mode": "demo", "generation": "sample" }` or `{ "mode": "live", "generation": "live" }`.
 
@@ -149,7 +152,9 @@ Model ids in `.env.example` match the public documentation at the time of writin
 
 ## Evaluation and cost
 
-Heuristic scores for prompt adherence, product fidelity, brand consistency, composition, aesthetic quality, and channel suitability arrive with the evaluation milestone. They are model judgements, not ground truth, and they sit beside human ratings. The benchmark script will export CSV and JSON from a fixed set of briefs.
+After a still is saved, Muse records heuristic scores for prompt adherence, product fidelity, brand consistency, composition, aesthetic quality, and channel suitability. They are model judgements, not ground truth, and they sit beside human ratings. The mean passes at 0.70. A weaker mean moves the workflow to prompt refinement when a revision remains, and it does not start another image. Demo mode writes sample scores. Live mode calls `LLM_VISION_MODEL` and records no score when that model is not configured.
+
+`python -m app.benchmark --out <dir>` runs three fixed briefs in an isolated demo database and writes `benchmark.csv` and `benchmark.json`. It does not call a paid API.
 
 Latency is measured around the provider call. Cost is recorded when the provider reports it, estimated only from a checked price table, and otherwise left unknown. Demo figures are simulated and labelled.
 
@@ -159,8 +164,8 @@ Latency is measured around the provider call. Cost is recorded when the provider
 - Demo and live factories are separate so sample media cannot replace a failed live call. See [docs/adr/002-demo-live-modes.md](docs/adr/002-demo-live-modes.md).
 - Vendor details stay in adapters and environment variables. See [docs/adr/003-provider-boundaries.md](docs/adr/003-provider-boundaries.md).
 
-Known limits: no accounts, no planner, and no FLUX or Seedance calls. Reference images are stored after the type and signature checks, and they are not sent to OpenRouter. The monitoring page waits for recorded jobs rather than drawing a sample traffic chart. Comparison, video, feedback, and metrics routes are still later milestones.
+Known limits: no accounts, and no FLUX or Seedance calls. Reference images are stored after the type and signature checks, and they are not sent to OpenRouter. The monitoring page waits for recorded jobs rather than drawing a sample traffic chart. Video and metrics routes are still later milestones.
 
 ## Next
 
-Agent planning, evaluation, production controls, and Seedance video follow the order in [PLAN.md](PLAN.md). Milestone 4 is the creative planner.
+Production controls and Seedance video follow the order in [PLAN.md](PLAN.md). Milestone 6 is retries, spend limits, and recorded monitoring.

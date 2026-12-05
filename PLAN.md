@@ -10,7 +10,7 @@ Muse is a standalone creative studio that turns a product brief into campaign as
 | 2 | Campaign, asset, and job APIs with PostgreSQL | Complete |
 | 3 | Seedream stills through OpenRouter, gallery, and job progress. FLUX.2 pro stays unconfigured | Complete |
 | 4 | Creative planning, prompt construction, routing, approval | Complete |
-| 5 | Heuristic evaluation, comparison, benchmark export | Not started |
+| 5 | Heuristic evaluation, comparison, benchmark export | Complete |
 | 6 | Retries, spend limits, logging, Docker hardening, recorded monitoring | Not started |
 | 7 | Seedance image-to-video and optional speech | Not started |
 | 8 | Pytest coverage, Playwright, visual pass, finished README | Not started |
@@ -48,7 +48,7 @@ Details live in [docs/architecture.md](docs/architecture.md) and [docs/adr](docs
 - Approving a plan does not start generation.
 - Generation, comparison, video, library, and monitoring routes explain the next milestone. Monitoring does not invent production charts.
 - PostgreSQL stores campaigns, plans, uploads, workflows, and job rows. Redis is defined in Compose and still unused.
-- Seedance and the planner and evaluator are documented, not implemented.
+- Seedance is documented, not implemented. The evaluator stores heuristic scores after a still is saved and does not start another image.
 - FLUX.2 pro is not called. A live request for a FLUX model is refused.
 - `POST /v1/generations` stores a job and, after the response is committed, runs the image provider. Demo mode draws a labelled sample. Live mode calls OpenRouter Seedream and fails closed without `OPENROUTER_API_KEY`. Approval still does not start a job.
 
@@ -86,6 +86,15 @@ Document the workflow, provider boundaries, and demo mode, and ship the landing 
 - A person approves the plan. Approval writes a workflow event and does not start generation
 - The planner may revise a direction at most twice
 
+## Milestone 5 deliverables
+
+- Demo scores are labelled sample and do not call a vision model. Live scores call `LLM_VISION_MODEL` and fail closed without `LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_VISION_MODEL`. A missing key does not invent scores and does not replace the saved image
+- Scores cover prompt adherence, product fidelity, brand consistency, composition, aesthetic quality, and channel suitability. The mean passes at 0.70. Scores stay heuristic
+- A mean below 0.70 moves the workflow to prompt refinement when a revision remains, appends the rationale to the approved prompt, and does not start another generation
+- `POST /v1/assets/{id}/feedback` records a rating. Selecting an image delivers the campaign. Requesting changes uses a remaining revision and stays in review
+- `POST /v1/comparisons` places two to four recorded stills from one campaign side by side with latency, cost, and scores
+- `python -m app.benchmark --out <dir>` runs three fixed briefs in an isolated demo database and writes `benchmark.csv` and `benchmark.json`
+
 ## Next
 
-Milestone 5: heuristic evaluation, comparison, and benchmark export.
+Milestone 6: retries, spend limits, logging, Docker hardening, and recorded monitoring.
