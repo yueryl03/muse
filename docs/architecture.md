@@ -227,6 +227,6 @@ The API writes JSON logs to stdout: time, level, request id, path, status, and d
 3. Seedream stills through OpenRouter, image gallery, progress. FLUX.2 pro remains unconfigured.
 4. Planner, prompt agent, router, approval gate, workflow events.
 5. Evaluator, comparison, human feedback, benchmark script writing CSV and JSON. A weak score revises the prompt and waits. It does not start another image.
-6. Retry, timeout, idempotency, rate limits, spend caps, content checks, usage rows, monitoring from recorded data, Compose hardening.
+6. Retry, timeout, idempotency, rate limits, spend caps, content checks, usage rows, monitoring from recorded data, Compose hardening. The rate limit is counted from stored jobs. Redis remains unused until a worker calls providers.
 7. Seedance image-to-video worker. Optional speech interface.
 8. Broader tests, Playwright, and the finished README.

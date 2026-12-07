@@ -11,7 +11,7 @@ class JsonFormatter(logging.Formatter):
             "level": record.levelname,
             "message": record.getMessage(),
         }
-        for key in ("request_id", "path", "method", "status", "duration_ms"):
+        for key in ("request_id", "path", "method", "status", "duration_ms", "job_id", "attempt", "error_code"):
             value = getattr(record, key, None)
             if value is not None:
                 payload[key] = value

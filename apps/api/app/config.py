@@ -22,6 +22,7 @@ class Settings(BaseSettings):
 
     muse_mode: str = "demo"
     muse_spend_limit_usd: float = 25
+    muse_rate_limit_per_minute: int = 30
     ark_base_url: str = "https://ark.ap-southeast.bytepluses.com/api/v3"
     ark_api_key: str = ""
     seedream_model_id: str = ""

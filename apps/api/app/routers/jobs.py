@@ -1,12 +1,14 @@
+from datetime import timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request, Response
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.deps import SessionDep
 from app.images import GenerationError, execute_generation, provider_for, recorded_spend
 from app.models import Campaign, CreativePlan, GenerationJob, ReferenceAsset, new_id, utcnow
+from app.safety import prompt_blocked
 from app.schemas import GenerationIn, JobOut, job_out
 
 router = APIRouter(prefix="/v1")
@@ -81,11 +83,27 @@ def create_generation(
     except GenerationError as exc:
         raise HTTPException(status_code=409, detail=exc.message) from exc
     if settings.mode == "live":
+        if prompt_blocked(body.prompt_snapshot):
+            raise HTTPException(
+                status_code=422,
+                detail="This prompt cannot be sent to a live model.",
+            )
         spent = recorded_spend(session)
         if spent >= Decimal(str(settings.muse_spend_limit_usd)):
             raise HTTPException(
                 status_code=409,
                 detail="This workspace has reached its live spend limit.",
+            )
+        window_start = utcnow() - timedelta(seconds=60)
+        recent = session.scalar(
+            select(func.count())
+            .select_from(GenerationJob)
+            .where(GenerationJob.created_at >= window_start)
+        )
+        if int(recent or 0) >= settings.muse_rate_limit_per_minute:
+            raise HTTPException(
+                status_code=429,
+                detail="This workspace has reached its live request limit. Try again in a minute.",
             )
     active = session.scalar(
         select(GenerationJob.id).where(

@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import Settings, get_settings
 from app.db import make_engine, make_session_factory
 from app.logging_config import log
-from app.routers import assets, campaigns, jobs, reviews
+from app.routers import assets, campaigns, jobs, metrics, reviews
 from app.seed import seed_sample_campaigns, seed_workspace
 from app.storage import LocalStorage
 
@@ -78,6 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(jobs.router)
     app.include_router(assets.router)
     app.include_router(reviews.router)
+    app.include_router(metrics.router)
 
     @app.get("/health")
     def health() -> dict[str, str]:

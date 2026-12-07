@@ -96,14 +96,15 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Compose starts the web app, the API, PostgreSQL, and Redis. The API container runs `alembic upgrade head` before it serves traffic. Uploaded references are stored in the `api_storage` volume. Redis is still unused until a worker starts calling providers.
+Compose starts the web app, the API, PostgreSQL, and Redis. Published ports bind to localhost. The API and web containers run as non-root, and the web app waits until the API health check passes. The API container runs `alembic upgrade head` before it serves traffic. Uploaded references are stored in the `api_storage` volume. Redis is still unused until a worker starts calling providers.
 
 ## Environment
 
 | Variable | Purpose |
 | --- | --- |
 | `MUSE_MODE` | `demo` or `live`. Demo ignores vendor keys. |
-| `MUSE_SPEND_LIMIT_USD` | Workspace ceiling checked before live jobs. |
+| `MUSE_SPEND_LIMIT_USD` | Workspace ceiling checked before live jobs. Demo jobs do not count. |
+| `MUSE_RATE_LIMIT_PER_MINUTE` | Live generation requests stored in the last minute. |
 | `NEXT_PUBLIC_API_URL` | Browser base URL for the mode endpoint. |
 | `ARK_BASE_URL` | BytePlus or Volcengine Ark host. |
 | `ARK_API_KEY` | Ark bearer token. Empty in demo. |
@@ -142,6 +143,7 @@ Model ids in `.env.example` match the public documentation at the time of writin
 | `POST` | `/v1/jobs/{id}/cancel` | 2 |
 | `GET` | `/v1/assets` | 2 |
 | `GET` | `/v1/assets/{id}/file` | 3 |
+| `GET` | `/v1/metrics` | 6 |
 | `GET` | `/v1/assets/{id}/evaluation` | 5 |
 | `POST` | `/v1/assets/{id}/feedback` | 5 |
 | `POST` | `/v1/comparisons` | 5 |
@@ -164,8 +166,8 @@ Latency is measured around the provider call. Cost is recorded when the provider
 - Demo and live factories are separate so sample media cannot replace a failed live call. See [docs/adr/002-demo-live-modes.md](docs/adr/002-demo-live-modes.md).
 - Vendor details stay in adapters and environment variables. See [docs/adr/003-provider-boundaries.md](docs/adr/003-provider-boundaries.md).
 
-Known limits: no accounts, and no FLUX or Seedance calls. Reference images are stored after the type and signature checks, and they are not sent to OpenRouter. The monitoring page waits for recorded jobs rather than drawing a sample traffic chart. Video and metrics routes are still later milestones.
+Known limits: no accounts, and no FLUX or Seedance calls. Reference images are stored after the type and signature checks, and they are not sent to OpenRouter. The monitoring page draws only jobs stored in the database. Video is still a later milestone.
 
 ## Next
 
-Production controls and Seedance video follow the order in [PLAN.md](PLAN.md). Milestone 6 is retries, spend limits, and recorded monitoring.
+Seedance video follows the order in [PLAN.md](PLAN.md). Milestone 7 is image-to-video and optional speech.

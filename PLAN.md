@@ -11,7 +11,7 @@ Muse is a standalone creative studio that turns a product brief into campaign as
 | 3 | Seedream stills through OpenRouter, gallery, and job progress. FLUX.2 pro stays unconfigured | Complete |
 | 4 | Creative planning, prompt construction, routing, approval | Complete |
 | 5 | Heuristic evaluation, comparison, benchmark export | Complete |
-| 6 | Retries, spend limits, logging, Docker hardening, recorded monitoring | Not started |
+| 6 | Retries, spend limits, logging, Docker hardening, recorded monitoring | Complete |
 | 7 | Seedance image-to-video and optional speech | Not started |
 | 8 | Pytest coverage, Playwright, visual pass, finished README | Not started |
 
@@ -46,7 +46,7 @@ Details live in [docs/architecture.md](docs/architecture.md) and [docs/adr](docs
 
 - Creative plans are local sample directions. No planner model is called.
 - Approving a plan does not start generation.
-- Generation, comparison, video, library, and monitoring routes explain the next milestone. Monitoring does not invent production charts.
+- The monitoring page reads stored jobs and does not draw a chart when none are recorded.
 - PostgreSQL stores campaigns, plans, uploads, workflows, and job rows. Redis is defined in Compose and still unused.
 - Seedance is documented, not implemented. The evaluator stores heuristic scores after a still is saved and does not start another image.
 - FLUX.2 pro is not called. A live request for a FLUX model is refused.
@@ -95,6 +95,15 @@ Document the workflow, provider boundaries, and demo mode, and ship the landing 
 - `POST /v1/comparisons` places two to four recorded stills from one campaign side by side with latency, cost, and scores
 - `python -m app.benchmark --out <dir>` runs three fixed briefs in an isolated demo database and writes `benchmark.csv` and `benchmark.json`
 
+## Milestone 6 deliverables
+
+- A live prompt that matches the server blocklist is refused before a job row is created. Demo mode does not send the prompt to a provider
+- Live requests stop at `MUSE_SPEND_LIMIT_USD` using reported or estimated cost, and at `MUSE_RATE_LIMIT_PER_MINUTE` counted from jobs stored in the last minute. Demo jobs do not add to live spend
+- Timeouts and rate-limit responses retry with exponential backoff until `max_attempts`. The last timeout is `timed_out`. A rejected key fails on the first attempt
+- A saved still writes an `api_usage` row. Demo rows are simulated and carry no dollar cost
+- `GET /v1/metrics` aggregates stored jobs only. The monitoring page renders those figures and stays empty when there are none
+- Compose publishes ports on localhost, runs the API and web containers as non-root, and health-checks the API before starting the web app
+
 ## Next
 
-Milestone 6: retries, spend limits, logging, Docker hardening, and recorded monitoring.
+Milestone 7: Seedance image-to-video and optional speech.

@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import Settings
 from app.evaluator import settle_evaluation
 from app.logging_config import log
-from app.models import Asset, Campaign, GenerationJob, WorkflowEvent, utcnow
+from app.models import ApiUsage, Asset, Campaign, GenerationJob, WorkflowEvent, utcnow
+from app.safety import prompt_blocked
 from app.storage import LocalStorage
 from app.uploads import inspect_image, sniff_image
 
@@ -22,10 +23,18 @@ OPENROUTER_IMAGES = "/images"
 
 
 class GenerationError(Exception):
-    def __init__(self, message: str, *, code: str = "provider_error", timed_out: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "provider_error",
+        timed_out: bool = False,
+        retryable: bool = False,
+    ) -> None:
         self.message = message
         self.code = code
         self.timed_out = timed_out
+        self.retryable = retryable or timed_out
         super().__init__(message)
 
 
@@ -101,9 +110,17 @@ class OpenRouterImageProvider:
                     timed_out=True,
                 ) from exc
             except httpx.HTTPError as exc:
-                raise GenerationError("OpenRouter could not be reached.") from exc
+                raise GenerationError(
+                    "OpenRouter could not be reached.",
+                    retryable=True,
+                ) from exc
             if response.status_code >= 400:
-                raise GenerationError(_provider_error(response), code=str(response.status_code))
+                raise GenerationError(
+                    _provider_error(response),
+                    code=_error_code(response),
+                    timed_out=response.status_code == 408,
+                    retryable=response.status_code in {408, 429, 500, 502, 503, 504},
+                )
             body = response.json()
             image = _first_image(body)
             if image.get("url"):
@@ -171,7 +188,7 @@ def execute_generation(
             return
         job.status = "running"
         job.started_at = utcnow()
-        job.attempt = 1
+        job.attempt = 0
         campaign = session.get(Campaign, job.campaign_id)
         if campaign is not None and campaign.status == "ready":
             campaign.status = "generating"
@@ -181,20 +198,52 @@ def execute_generation(
         session.commit()
 
         started = time.perf_counter()
-        try:
-            result = provider_for(settings).generate(job.prompt_snapshot)
-        except GenerationError as exc:
-            _fail(session, job, exc, started)
-            return
-        except Exception as exc:
-            log.info("generation failed", extra={"path": f"/v1/jobs/{job_id}"})
+        result: ImageResult | None = None
+        error: GenerationError | None = None
+        while True:
+            session.refresh(job)
+            if job.status == "cancelled":
+                session.commit()
+                return
+            blocked = _preflight(session, job, settings)
+            if blocked is not None:
+                error = blocked
+                job.attempt += 1
+                session.commit()
+                break
+            job.attempt += 1
+            session.commit()
+            try:
+                result = provider_for(settings).generate(job.prompt_snapshot)
+                error = None
+                break
+            except GenerationError as exc:
+                error = exc
+            except Exception:
+                log.info(
+                    "generation failed",
+                    extra={"path": f"/v1/jobs/{job_id}", "job_id": job_id, "attempt": job.attempt},
+                )
+                error = GenerationError("Image generation failed before a file was saved.")
+            if not error.retryable or job.attempt >= job.max_attempts:
+                break
+            log.info(
+                "generation retry",
+                extra={
+                    "path": f"/v1/jobs/{job_id}",
+                    "job_id": job_id,
+                    "attempt": job.attempt,
+                    "error_code": error.code,
+                },
+            )
+            time.sleep(min(8.0, 0.5 * (2 ** (job.attempt - 1))))
+        if error is not None or result is None:
             _fail(
                 session,
                 job,
-                GenerationError("Image generation failed before a file was saved."),
+                error or GenerationError("Image generation failed before a file was saved."),
                 started,
             )
-            log.info(str(exc.__class__.__name__))
             return
 
         session.refresh(job)
@@ -227,6 +276,18 @@ def execute_generation(
         job.cost_source = result.cost_source
         job.provider_request_id = result.provider_request_id
         job.model_id = _model_id(settings, job.model_id)
+        session.add(
+            ApiUsage(
+                job_id=job.id,
+                provider=job.provider,
+                model_id=job.model_id,
+                metric="images",
+                quantity=Decimal("1"),
+                cost_usd=result.cost_usd,
+                simulated=result.origin == "sample",
+                recorded_at=utcnow(),
+            )
+        )
         session.flush()
         if campaign is not None:
             session.refresh(campaign)
@@ -243,6 +304,22 @@ def execute_generation(
         session.commit()
     finally:
         session.close()
+
+
+def _preflight(session: Session, job: GenerationJob, settings: Settings) -> GenerationError | None:
+    if settings.mode != "live":
+        return None
+    if prompt_blocked(job.prompt_snapshot):
+        return GenerationError(
+            "This prompt cannot be sent to a live model.",
+            code="blocked",
+        )
+    if recorded_spend(session) >= Decimal(str(settings.muse_spend_limit_usd)):
+        return GenerationError(
+            "This workspace has reached its live spend limit.",
+            code="spend_limit",
+        )
+    return None
 
 
 def _fail(session: Session, job: GenerationJob, exc: GenerationError, started: float) -> None:
@@ -314,9 +391,16 @@ def _download(client: httpx.Client, url: str) -> bytes:
             timed_out=True,
         ) from exc
     except httpx.HTTPError as exc:
-        raise GenerationError("The image URL could not be downloaded.") from exc
+        raise GenerationError(
+            "The image URL could not be downloaded.",
+            retryable=True,
+        ) from exc
     if response.status_code != 200 or not response.content:
-        raise GenerationError("The image URL could not be downloaded.")
+        raise GenerationError(
+            "The image URL could not be downloaded.",
+            retryable=response.status_code in {408, 429, 500, 502, 503, 504},
+            timed_out=response.status_code == 408,
+        )
     return response.content
 
 
@@ -333,6 +417,13 @@ def _cost(body: dict) -> tuple[Decimal | None, str]:
         return Decimal(str(raw)), "reported"
     except (ArithmeticError, ValueError):
         return None, "unknown"
+
+
+def _error_code(response: httpx.Response) -> str:
+    message = _provider_error(response).lower()
+    if "moderation" in message or "content policy" in message:
+        return "moderation"
+    return str(response.status_code)
 
 
 def _provider_error(response: httpx.Response) -> str:
