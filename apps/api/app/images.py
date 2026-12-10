@@ -1,9 +1,7 @@
 """Image generation through a mock provider or OpenRouter Seedream."""
 
 import base64
-import io
 import time
-from dataclasses import dataclass
 from decimal import Decimal
 
 import httpx
@@ -11,8 +9,11 @@ from PIL import Image, ImageDraw
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app import gemini_layers
+from app.image_types import GenerationError, ImageResult
 from app.config import Settings
 from app.evaluator import settle_evaluation
+from app.layers import LayerStyle, png
 from app.logging_config import log
 from app.models import ApiUsage, Asset, Campaign, GenerationJob, WorkflowEvent, utcnow
 from app.safety import prompt_blocked
@@ -20,34 +21,6 @@ from app.storage import LocalStorage
 from app.uploads import inspect_image, sniff_image
 
 OPENROUTER_IMAGES = "/images"
-
-
-class GenerationError(Exception):
-    def __init__(
-        self,
-        message: str,
-        *,
-        code: str = "provider_error",
-        timed_out: bool = False,
-        retryable: bool = False,
-    ) -> None:
-        self.message = message
-        self.code = code
-        self.timed_out = timed_out
-        self.retryable = retryable or timed_out
-        super().__init__(message)
-
-
-@dataclass
-class ImageResult:
-    data: bytes
-    media_type: str
-    width: int
-    height: int
-    origin: str
-    cost_usd: Decimal | None
-    cost_source: str | None
-    provider_request_id: str | None
 
 
 class MockImageProvider:
@@ -59,10 +32,22 @@ class MockImageProvider:
         draw.rectangle((48, 48, 592, 752), outline=(122, 92, 69), width=2)
         draw.text((72, 80), "Sample", fill=(30, 26, 22))
         draw.text((72, 120), _clip(prompt, 70), fill=(90, 80, 70))
-        buffer = io.BytesIO()
-        image.save(buffer, format="PNG")
+        # A registered demo product gives the editor a usable, offline layer stack.
+        background = image.convert("RGBA")
+        product = Image.new("RGBA", image.size)
+        body = ImageDraw.Draw(product)
+        body.rounded_rectangle((220, 300, 420, 600), radius=28, fill="#976446")
+        body.rounded_rectangle((270, 244, 370, 320), radius=9, fill="#614838")
+        body.rounded_rectangle((260, 232, 380, 272), radius=7, fill="#49382f")
+        details = Image.new("RGBA", image.size)
+        label = ImageDraw.Draw(details)
+        label.rectangle((235, 400, 405, 506), fill="#ede3cd")
+        label.text((264, 430), "M U S E", fill="#3e322a", font_size=22)
+        label.text((269, 469), "STUDIO SAMPLE", fill="#6e604e")
+        image = Image.alpha_composite(Image.alpha_composite(background, product), details)
         return ImageResult(
-            data=buffer.getvalue(),
+            data=png(image),
+            layers=[("Background", png(background)), ("Bottle", png(product)), ("Label", png(details))],
             media_type="image/png",
             width=640,
             height=800,
@@ -182,14 +167,16 @@ def execute_generation(
     storage: LocalStorage,
 ) -> None:
     session = factory()
+    started = time.perf_counter()
     try:
-        job = session.get(GenerationJob, job_id)
-        if job is None or job.status in {"cancelled", "succeeded", "failed", "timed_out"}:
+        job = session.get(GenerationJob, job_id, with_for_update=True)
+        if job is None or job.status != "queued":
             return
         job.status = "running"
         job.started_at = utcnow()
         job.attempt = 0
-        campaign = session.get(Campaign, job.campaign_id)
+        source_id = job.parameters.get("layer_source_id") if job.provider == "Google Gemini" else None
+        campaign = None if source_id else session.get(Campaign, job.campaign_id)
         if campaign is not None and campaign.status == "ready":
             campaign.status = "generating"
             campaign.updated_at = utcnow()
@@ -214,7 +201,16 @@ def execute_generation(
             job.attempt += 1
             session.commit()
             try:
-                result = provider_for(settings).generate(job.prompt_snapshot)
+                if source_id:
+                    source = session.get(Asset, source_id)
+                    if settings.mode != "live" or not settings.gemini_api_key.strip():
+                        raise GenerationError("Layer decomposition needs live mode and GEMINI_API_KEY.")
+                    if source is None or source.campaign_id != job.campaign_id:
+                        raise GenerationError("Source image not found.")
+                    result = gemini_layers.decompose(storage.path_for(source.storage_key).read_bytes(),
+                                       source.mime_type, settings.gemini_api_key.strip())
+                else:
+                    result = provider_for(settings).generate(job.prompt_snapshot)
                 error = None
                 break
             except GenerationError as exc:
@@ -246,13 +242,21 @@ def execute_generation(
             )
             return
 
-        session.refresh(job)
+        session.refresh(job, with_for_update=True)
         if job.status == "cancelled":
             return
         media_type, width, height = inspect_image(result.data, result.media_type)
         extension = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp" }[media_type]
         asset_id = f"{job.id}-image"
         key = f"assets/{job.campaign_id}/{asset_id}{extension}"
+        layer_stack = None
+        if result.layers:
+            items = []
+            for index, (name, raster) in enumerate(result.layers):
+                layer_key = f"assets/{job.campaign_id}/{asset_id}/layer-{index}.png"
+                storage.save(layer_key, raster)
+                items.append({"name": name, "key": layer_key, **LayerStyle().model_dump()})
+            layer_stack = {"items": items, "source_asset_id": job.parameters.get("layer_source_id")}
         storage.save(key, result.data)
         session.add(
             Asset(
@@ -262,6 +266,7 @@ def execute_generation(
                 kind="image",
                 origin=result.origin,
                 storage_key=key,
+                layer_stack=layer_stack,
                 mime_type=media_type,
                 width=width,
                 height=height,
@@ -275,7 +280,8 @@ def execute_generation(
         job.actual_cost_usd = result.cost_usd
         job.cost_source = result.cost_source
         job.provider_request_id = result.provider_request_id
-        job.model_id = _model_id(settings, job.model_id)
+        if job.provider != "Google Gemini":
+            job.model_id = _model_id(settings, job.model_id)
         session.add(
             ApiUsage(
                 job_id=job.id,
@@ -302,6 +308,13 @@ def execute_generation(
                 settings,
             )
         session.commit()
+    except Exception:
+        session.rollback()
+        failed_job = session.get(GenerationJob, job_id)
+        if failed_job is not None and failed_job.status in {"queued", "running"}:
+            _fail(session, failed_job, GenerationError("The generated image could not be saved."), started)
+        else:
+            raise
     finally:
         session.close()
 
@@ -323,7 +336,7 @@ def _preflight(session: Session, job: GenerationJob, settings: Settings) -> Gene
 
 
 def _fail(session: Session, job: GenerationJob, exc: GenerationError, started: float) -> None:
-    session.refresh(job)
+    session.refresh(job, with_for_update=True)
     if job.status == "cancelled":
         session.commit()
         return
@@ -333,7 +346,7 @@ def _fail(session: Session, job: GenerationJob, exc: GenerationError, started: f
     job.finished_at = utcnow()
     job.latency_ms = int((time.perf_counter() - started) * 1000)
     campaign = session.get(Campaign, job.campaign_id)
-    if campaign is not None and campaign.status == "generating":
+    if not job.parameters.get("layer_source_id") and campaign is not None and campaign.status == "generating":
         campaign.status = "failed"
         campaign.updated_at = utcnow()
         _move_workflow(session, campaign, "Failed", "system")

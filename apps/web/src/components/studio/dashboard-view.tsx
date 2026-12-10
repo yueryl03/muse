@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { AssetFrame } from "@/components/studio/asset-frame";
 import { primaryClass } from "@/components/studio/buttons";
@@ -98,7 +99,7 @@ export function DashboardView() {
                 >
                   <span className="flex items-center gap-3 text-ink">
                     {thumb ? (
-                      <img
+                      <Image unoptimized width={48} height={48}
                         src={assetFileUrl(thumb.id)}
                         alt=""
                         className="size-12 shrink-0 border border-line object-cover"

@@ -6,8 +6,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.deps import SessionDep
+from app import gemini_layers
 from app.images import GenerationError, execute_generation, provider_for, recorded_spend
-from app.models import Campaign, CreativePlan, GenerationJob, ReferenceAsset, new_id, utcnow
+from app.models import Asset, Campaign, CreativePlan, GenerationJob, ReferenceAsset, new_id, utcnow
 from app.safety import prompt_blocked
 from app.schemas import GenerationIn, JobOut, job_out
 
@@ -39,22 +40,46 @@ def create_generation(
     background: BackgroundTasks,
     idempotency_key: str = Header(alias="Idempotency-Key"),
 ) -> JobOut:
+    if "layer_source_id" in body.parameters:
+        raise HTTPException(status_code=422, detail="Use the asset's decompose endpoint for layers.")
+    return _enqueue(body, response, session, request, background, idempotency_key)
+
+
+@router.post("/assets/{asset_id}/decompose", response_model=JobOut)
+def decompose_asset(
+    asset_id: str, response: Response, session: SessionDep, request: Request,
+    background: BackgroundTasks, idempotency_key: str = Header(alias="Idempotency-Key"),
+) -> JobOut:
+    asset = session.get(Asset, asset_id)
+    if asset is None or asset.kind != "image":
+        raise HTTPException(status_code=404, detail="Source image not found.")
+    body = GenerationIn(
+        campaign_id=asset.campaign_id, provider="Google Gemini", model_id=gemini_layers.MODEL,
+        modality="image", prompt_snapshot=gemini_layers.PROMPT, parameters={"layer_source_id": asset.id},
+    )
+    return _enqueue(body, response, session, request, background, idempotency_key)
+
+
+def _enqueue(
+    body: GenerationIn, response: Response, session: SessionDep, request: Request,
+    background: BackgroundTasks, idempotency_key: str,
+) -> JobOut:
+    source_id = body.parameters.get("layer_source_id")
     key = idempotency_key.strip()
     if not key or len(key) > 200:
         raise HTTPException(
             status_code=422,
             detail="Send an Idempotency-Key header of 1 to 200 characters.",
         )
-    existing = session.scalar(
-        select(GenerationJob).where(GenerationJob.idempotency_key == key)
-    )
-    if existing is not None:
-        response.status_code = 200
-        return job_out(existing)
-
-    campaign = session.get(Campaign, body.campaign_id)
+    campaign = session.scalar(select(Campaign).where(Campaign.id == body.campaign_id).with_for_update())
     if campaign is None:
         raise HTTPException(status_code=404, detail="Campaign not found.")
+    existing = session.scalar(select(GenerationJob).where(GenerationJob.idempotency_key == key))
+    if existing is not None:
+        if existing.campaign_id != campaign.id or existing.parameters.get("layer_source_id") != source_id:
+            raise HTTPException(status_code=409, detail="This key belongs to a different request.")
+        response.status_code = 200
+        return job_out(existing)
     if body.modality != "image":
         raise HTTPException(status_code=409, detail="Only still images can be generated in this milestone.")
     _require_approved(session, campaign)
@@ -78,10 +103,14 @@ def create_generation(
             status_code=409,
             detail="FLUX.2 pro is not configured. Live stills use Seedream through OpenRouter.",
         )
-    try:
-        provider_for(settings)
-    except GenerationError as exc:
-        raise HTTPException(status_code=409, detail=exc.message) from exc
+    if source_id:
+        if settings.mode != "live" or not settings.gemini_api_key.strip():
+            raise HTTPException(status_code=409, detail="Auto-separation needs live mode and GEMINI_API_KEY.")
+    else:
+        try:
+            provider_for(settings)
+        except GenerationError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
     if settings.mode == "live":
         if prompt_blocked(body.prompt_snapshot):
             raise HTTPException(
@@ -122,10 +151,10 @@ def create_generation(
         campaign_id=campaign.id,
         workflow_id=campaign.workflow.id if campaign.workflow is not None else None,
         idempotency_key=key,
-        provider="OpenRouter" if settings.mode == "live" else body.provider,
+        provider="OpenRouter" if settings.mode == "live" and not source_id else body.provider,
         model_id=(
             settings.openrouter_image_model.strip() or "bytedance-seed/seedream-5-5"
-            if settings.mode == "live"
+            if settings.mode == "live" and not source_id
             else body.model_id
         ),
         modality=body.modality,
@@ -134,7 +163,7 @@ def create_generation(
         parameters=body.parameters,
         reference_asset_ids=list(body.reference_asset_ids),
         attempt=0,
-        max_attempts=3,
+        max_attempts=1 if source_id else 3,
         created_at=utcnow(),
     )
     session.add(job)
@@ -147,6 +176,8 @@ def create_generation(
         )
         if raced is None:
             raise
+        if raced.campaign_id != campaign.id or raced.parameters.get("layer_source_id") != source_id:
+            raise HTTPException(status_code=409, detail="This key belongs to a different request.")
         response.status_code = 200
         return job_out(raced)
     session.commit()
@@ -185,7 +216,7 @@ def get_job(job_id: str, session: SessionDep) -> JobOut:
 
 @router.post("/jobs/{job_id}/cancel", response_model=JobOut)
 def cancel_job(job_id: str, session: SessionDep) -> JobOut:
-    job = session.get(GenerationJob, job_id)
+    job = session.get(GenerationJob, job_id, with_for_update=True)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found.")
     if job.status in TERMINAL:

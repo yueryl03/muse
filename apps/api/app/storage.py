@@ -1,4 +1,6 @@
+import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 
 class LocalStorage:
@@ -10,7 +12,13 @@ class LocalStorage:
     def save(self, key: str, data: bytes) -> None:
         path = self.path_for(key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            try:
+                tmp.write(data)
+                tmp.close()
+                os.replace(tmp.name, path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
 
     def path_for(self, key: str) -> Path:
         parts = Path(key).parts

@@ -1,9 +1,12 @@
+import Image from "next/image";
+import Link from "next/link";
 import { SampleStill } from "@/components/samples/sample-still";
 import type { StillId } from "@/lib/types";
 
 export function AssetFrame({
   still,
   src,
+  editId,
   title,
   meta,
   ratio = "4 / 5",
@@ -11,6 +14,7 @@ export function AssetFrame({
 }: {
   still?: StillId;
   src?: string;
+  editId?: string;
   title: string;
   meta: string;
   ratio?: string;
@@ -23,7 +27,7 @@ export function AssetFrame({
         style={{ aspectRatio: ratio }}
       >
         {src ? (
-          <img src={src} alt={title} className="h-full w-full object-cover" />
+          <Image fill unoptimized src={src} alt={title} loading="lazy" decoding="async" className="h-full w-full object-contain" />
         ) : still ? (
           <SampleStill id={still} className="h-full w-full" />
         ) : null}
@@ -35,6 +39,11 @@ export function AssetFrame({
         <span className="text-ink">{title}</span>
         <span className="text-right text-ink-muted">{meta}</span>
       </figcaption>
+      {editId && (
+        <Link href={`/studio/library/${editId}`} className="mt-2 inline-flex text-sm text-bronze underline underline-offset-4">
+          Edit layers
+        </Link>
+      )}
     </figure>
   );
 }

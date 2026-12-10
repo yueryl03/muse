@@ -325,6 +325,7 @@ class Asset(Base):
     )
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     origin: Mapped[str] = mapped_column(String(16), nullable=False)
+    layer_stack: Mapped[dict | None] = mapped_column(JSON_COL, nullable=True)
     storage_key: Mapped[str] = mapped_column(String(500), nullable=False)
     mime_type: Mapped[str] = mapped_column(String(64), nullable=False)
     width: Mapped[int | None] = mapped_column(Integer)

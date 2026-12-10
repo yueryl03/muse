@@ -80,7 +80,7 @@ export type ApiCampaign = {
 
 const sampleById = new Map(sampleCampaigns.map((campaign) => [campaign.id, campaign]));
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestResponse(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   if (init?.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
@@ -96,7 +96,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(response.status, message);
   }
-  return (await response.json()) as T;
+  return response;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await requestResponse(path, init)).json() as Promise<T>;
 }
 
 export function planPayload(plan: CreativePlan) {
@@ -275,6 +279,7 @@ export function approvePlanRequest(planId: string) {
 }
 
 export type ApiJob = {
+  parameters: Record<string, unknown>;
   id: string;
   campaign_id: string;
   status: string;
@@ -408,4 +413,48 @@ export function compareAssets(assetIds: string[]) {
       body: JSON.stringify({ asset_ids: assetIds }),
     },
   );
+}
+
+export type Layer = {
+  name: string;
+  visible: boolean;
+  color: string | null;
+  texture: "original" | "linen" | "brushed";
+};
+
+export type LayerDocument = {
+  asset: ApiAsset;
+  layers: Layer[];
+  source_asset_id: string | null;
+  can_decompose: boolean;
+};
+
+export function fetchLayers(id: string, signal: AbortSignal) {
+  return request<LayerDocument>(`/v1/assets/${encodeURIComponent(id)}/layers`, { signal });
+}
+
+function styleBody(layers: Layer[]) {
+  return JSON.stringify({ styles: layers.map(({ visible, color, texture }) => ({ visible, color, texture })) });
+}
+
+export async function previewLayers(id: string, layers: Layer[], solo: number | null, signal: AbortSignal) {
+  const query = solo == null ? "" : `?solo=${solo}`;
+  const response = await requestResponse(`/v1/assets/${id}/layer-preview${query}`, {
+    method: "POST", body: styleBody(layers), signal,
+  });
+  return response.blob();
+}
+
+export function saveLayerVariant(id: string, layers: Layer[]) {
+  return request<ApiAsset>(`/v1/assets/${id}/variants`, { method: "POST", body: styleBody(layers) });
+}
+
+export function cutProduct(id: string, points: number[][]) {
+  return request<ApiAsset>(`/v1/assets/${id}/cutout`, { method: "POST", body: JSON.stringify({ points }) });
+}
+
+export function decomposeImage(id: string, key: string) {
+  return request<ApiJob>(`/v1/assets/${id}/decompose`, {
+    method: "POST", headers: { "Idempotency-Key": key },
+  });
 }

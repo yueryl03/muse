@@ -4,22 +4,28 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AssetFrame } from "@/components/studio/asset-frame";
 import { PageHeader } from "@/components/studio/page-header";
-import { assetFileUrl, fetchAssets, fetchCampaigns, type ApiAsset } from "@/lib/api";
+import { assetFileUrl, fetchAssets, type ApiAsset } from "@/lib/api";
 import { useStudio } from "@/lib/studio-store";
 
 export function LibraryPreview() {
   const { campaigns } = useStudio();
   const [stored, setStored] = useState<ApiAsset[]>([]);
-  const [names, setNames] = useState<Record<string, string>>({});
+  const names = Object.fromEntries(campaigns.map((row) => [row.id, row.name]));
+  const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const query = search.trim().toLowerCase();
   const samples = campaigns.flatMap((campaign) =>
     campaign.assets.map((asset) => ({
       ...asset,
       campaign: campaign.name,
       prompt: campaign.plan.prompts[0]?.positivePrompt ?? "",
     })),
-  );
+  ).filter((asset) => `${asset.campaign} ${asset.title}`.toLowerCase().includes(query));
   const groups = new Map<string, ApiAsset[]>();
   for (const image of stored) {
+    if (!(names[image.campaign_id] ?? "Stored stills").toLowerCase().includes(query)) continue;
     const current = groups.get(image.campaign_id) ?? [];
     current.push(image);
     groups.set(image.campaign_id, current);
@@ -27,29 +33,33 @@ export function LibraryPreview() {
 
   useEffect(() => {
     let cancel = false;
-    Promise.all([fetchAssets(), fetchCampaigns()])
-      .then(([assets, rows]) => {
+    fetchAssets()
+      .then((assets) => {
         if (cancel) return;
         setStored(assets.filter((asset) => asset.kind === "image"));
-        setNames(Object.fromEntries(rows.map((row) => [row.id, row.name])));
+        setError("");
       })
-      .catch(() => undefined);
+      .catch(() => { if (!cancel) setError("Stored images could not be loaded."); })
+      .finally(() => { if (!cancel) setLoading(false); });
     return () => {
       cancel = true;
     };
-  }, []);
+  }, [attempt]);
 
   return (
     <div>
       <PageHeader
         eyebrow="Library"
         title="Asset library"
-        lede={
-          stored.length
-            ? "Stored images grouped by product, with the labelled sample set underneath."
-            : "Search, campaign filters, favourites, and downloads arrive with the library milestone. These frames are the sample set."
-        }
+        lede="Find a product image and open its layers to create a new version."
       />
+      <input type="search" aria-label="Search images" placeholder="Search by campaign or sample title"
+        className="mt-6 h-10 w-full max-w-md border border-line bg-elevated px-3 text-sm"
+        value={search} onChange={(e) => setSearch(e.target.value)} />
+      {loading && <p className="mt-4 text-sm" role="status">Loading stored images…</p>}
+      {error && <p className="mt-4 text-sm" role="alert">{error}{" "}
+        <button className="text-bronze underline" onClick={() => { setLoading(true); setError(""); setAttempt(attempt + 1); }}>Retry</button></p>}
+      {!loading && !error && !groups.size && !samples.length && <p className="mt-4 text-sm">{query ? "No matching images." : "Generate a still to start your library."}</p>}
       {[...groups.entries()].map(([campaignId, images]) => (
         <section key={campaignId} className="mt-10">
           <h2 className="font-display text-2xl tracking-tight">
@@ -64,6 +74,7 @@ export function LibraryPreview() {
             {images.map((image) => (
               <li key={image.id}>
                 <AssetFrame
+                  editId={image.id}
                   src={assetFileUrl(image.id)}
                   title={names[campaignId] ?? "Stored still"}
                   meta={`${image.width ?? "—"}×${image.height ?? "—"}`}

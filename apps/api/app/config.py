@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_image_model: str = "bytedance-seed/seedream-5-5"
+    gemini_api_key: str = ""
     database_url: str = ""
     redis_url: str = ""
     storage_dir: str = "storage"

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AssetFrame } from "@/components/studio/asset-frame";
 import { primaryClass, secondaryClass } from "@/components/studio/buttons";
 import { AreaField, ChoiceField } from "@/components/studio/fields";
@@ -24,7 +24,7 @@ import {
   type ApiJob,
 } from "@/lib/api";
 import { useStudio } from "@/lib/studio-store";
-import type { CampaignStatus } from "@/lib/types";
+import type { Campaign, CampaignStatus } from "@/lib/types";
 
 const openStatuses = new Set(["queued", "running"]);
 const startable = new Set<CampaignStatus>([
@@ -47,9 +47,26 @@ const statusCopy: Record<string, string> = {
 export function GenerationPreview() {
   const params = useSearchParams();
   const requested = params.get("campaign") ?? "";
-  const { campaigns, persisted, ready, reload } = useStudio();
-  const [campaignId, setCampaignId] = useState(requested);
-  const [prompt, setPrompt] = useState("");
+  const router = useRouter();
+  const { campaigns, ready } = useStudio();
+  const eligible = campaigns.filter(
+    (campaign) => campaign.plan.status === "approved" && startable.has(campaign.status),
+  );
+  const selected = campaigns.find((campaign) => campaign.id === requested) ?? eligible[0] ?? null;
+  if (!ready) return <Skeleton className="h-80 w-full" />;
+  return <CampaignGeneration key={selected?.id ?? ""} selected={selected} eligible={eligible}
+    onSelect={(id) => router.replace(`/studio/generation?campaign=${encodeURIComponent(id)}`, { scroll: false })} />;
+}
+
+function CampaignGeneration({ selected, eligible, onSelect }: {
+  selected: Campaign | null;
+  eligible: Campaign[];
+  onSelect: (id: string) => void;
+}) {
+  const { persisted, reload } = useStudio();
+  const [draft, setPrompt] = useState<string | null>(null);
+  const prompt = draft ?? selected?.plan.prompts[0]?.positivePrompt ?? "";
+  const campaignId = selected?.id;
   const [job, setJob] = useState<ApiJob | null>(null);
   const [assets, setAssets] = useState<ApiAsset[]>([]);
   const [evaluation, setEvaluation] = useState<ApiEvaluation | null>(null);
@@ -59,26 +76,6 @@ export function GenerationPreview() {
   const [mode, setMode] = useState<"demo" | "live" | "unknown">("unknown");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-
-  const eligible = campaigns.filter(
-    (campaign) => campaign.plan.status === "approved" && startable.has(campaign.status),
-  );
-  const selected =
-    campaigns.find((campaign) => campaign.id === campaignId) ?? eligible[0] ?? null;
-
-  useEffect(() => {
-    if (requested) setCampaignId(requested);
-  }, [requested]);
-
-  useEffect(() => {
-    if (!campaignId && eligible[0]) setCampaignId(eligible[0].id);
-  }, [campaignId, eligible]);
-
-  useEffect(() => {
-    const campaign = campaigns.find((item) => item.id === selected?.id);
-    if (!campaign) return;
-    setPrompt(campaign.plan.prompts[0]?.positivePrompt ?? "");
-  }, [campaigns, selected?.id]);
 
   useEffect(() => {
     const base = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -93,9 +90,9 @@ export function GenerationPreview() {
   }, []);
 
   useEffect(() => {
-    if (!selected || !persisted) return;
+    if (!campaignId || !persisted) return;
     let cancel = false;
-    Promise.all([fetchJobs(selected.id), fetchAssets(selected.id)])
+    Promise.all([fetchJobs(campaignId), fetchAssets(campaignId)])
       .then(([jobs, rows]) => {
         if (cancel) return;
         setJob(jobs[0] ?? null);
@@ -110,26 +107,37 @@ export function GenerationPreview() {
     return () => {
       cancel = true;
     };
-  }, [selected?.id, persisted]);
+  }, [campaignId, persisted]);
 
   useEffect(() => {
     if (!job || !openStatuses.has(job.status)) return;
-    const timer = setInterval(() => {
-      fetchJob(job.id)
-        .then((next) => {
-          setJob(next);
-          if (!openStatuses.has(next.status)) {
-            fetchAssets(next.campaign_id)
-              .then((rows) => setAssets(rows.filter((row) => row.kind === "image")))
-              .catch(() => undefined);
-            reload().catch(() => undefined);
-          }
-        })
-        .catch((cause) => {
-          setError(cause instanceof ApiError ? cause.message : "The job could not be refreshed.");
-        });
-    }, 1500);
-    return () => clearInterval(timer);
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const jobId = job.id;
+    async function poll() {
+      try {
+        const next = await fetchJob(jobId);
+        if (stopped) return;
+        if (openStatuses.has(next.status)) {
+          if (next.status !== job?.status) setJob(next);
+          timer = setTimeout(poll, 1500);
+          return;
+        }
+        const rows = await fetchAssets(next.campaign_id);
+        if (stopped) return;
+        setAssets(rows.filter((row) => row.kind === "image"));
+        setJob(next);
+        setError("");
+        void reload().catch(() => undefined);
+      } catch (cause) {
+        if (!stopped) {
+          setError(cause instanceof ApiError ? cause.message : "Reconnecting to the job…");
+          timer = setTimeout(poll, 3000);
+        }
+      }
+    }
+    timer = setTimeout(poll, 1500);
+    return () => { stopped = true; clearTimeout(timer); };
   }, [job, reload]);
 
   async function start() {
@@ -170,11 +178,12 @@ export function GenerationPreview() {
   }
 
   const latest = assets[0];
+  const latestId = latest?.id;
 
   useEffect(() => {
-    if (!latest) return;
+    if (!latestId) return;
     let cancel = false;
-    fetchEvaluation(latest.id)
+    fetchEvaluation(latestId)
       .then((row) => {
         if (!cancel) setEvaluation(row);
       })
@@ -184,7 +193,7 @@ export function GenerationPreview() {
     return () => {
       cancel = true;
     };
-  }, [latest?.id]);
+  }, [latestId]);
 
   async function review(selected: boolean) {
     if (!latest) return;
@@ -223,15 +232,6 @@ export function GenerationPreview() {
       ? "Seedream stills run through OpenRouter after you start a job. A saved image then receives heuristic scores. Approval does not start generation."
       : "Demo mode draws a labelled sample and sample scores. Approval does not start generation.";
 
-  if (!ready) {
-    return (
-      <div className="space-y-6">
-        <Skeleton className="h-4 w-24" />
-        <Skeleton className="h-10 w-72" />
-        <Skeleton className="h-80 w-full" />
-      </div>
-    );
-  }
 
   return (
     <div>
@@ -245,6 +245,7 @@ export function GenerationPreview() {
           <div className="space-y-6">
             {latest ? (
               <AssetFrame
+                editId={latest.id}
                 src={assetFileUrl(latest.id)}
                 title={selected?.name ?? "Generated still"}
                 meta={`${latest.width ?? "—"}×${latest.height ?? "—"}`}
@@ -260,6 +261,7 @@ export function GenerationPreview() {
                 {assets.slice(1, 4).map((asset) => (
                   <li key={asset.id}>
                     <AssetFrame
+                      editId={asset.id}
                       src={assetFileUrl(asset.id)}
                       title="Earlier still"
                       meta={asset.origin === "live" ? "Live" : "Sample"}
@@ -274,7 +276,7 @@ export function GenerationPreview() {
             <ChoiceField
               label="Campaign"
               value={selected?.id ?? ""}
-              onChange={setCampaignId}
+              onChange={onSelect}
               options={
                 eligible.length
                   ? eligible.map((campaign) => ({ value: campaign.id, label: campaign.name }))

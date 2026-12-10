@@ -34,7 +34,7 @@ export function ComparePreview() {
   const { campaigns, persisted, ready, reload } = useStudio();
   const [stored, setStored] = useState<ApiAsset[]>([]);
   const [campaignId, setCampaignId] = useState(requested);
-  const [sides, setSides] = useState<ComparisonSide[] | null>(null);
+  const [comparison, setComparison] = useState<{ key: string; sides: ComparisonSide[] } | null>(null);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -70,23 +70,22 @@ export function ComparePreview() {
   const pair = (grouped.get(selectedId) ?? []).slice(0, 2);
   const pairKey = pair.map((image) => image.id).join("|");
 
+  const sides = comparison?.key === pairKey ? comparison.sides : null;
+
   useEffect(() => {
-    if (!pairKey) {
-      setSides(null);
-      return;
-    }
+    if (!pairKey) return;
     const ids = pairKey.split("|");
     let cancel = false;
     compareAssets(ids)
       .then((body) => {
         if (!cancel) {
-          setSides(body.sides);
+          setComparison({ key: pairKey, sides: body.sides });
           setError("");
         }
       })
       .catch((cause) => {
         if (!cancel) {
-          setSides(null);
+          setComparison(null);
           setError(cause instanceof ApiError ? cause.message : "The comparison could not be loaded.");
         }
       });
@@ -156,6 +155,7 @@ export function ComparePreview() {
                 {sides.map((side) => (
                   <div key={side.asset.id} className="space-y-4">
                     <AssetFrame
+                      editId={side.asset.id}
                       src={assetFileUrl(side.asset.id)}
                       title={side.model_id ?? "Recorded still"}
                       meta={`${side.provider ?? "Recorded"} · ${side.asset.origin === "live" ? "Live" : "Sample"}`}

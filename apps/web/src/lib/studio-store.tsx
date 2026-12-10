@@ -4,6 +4,7 @@ import {
   createContext,
   use,
   useContext,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -69,12 +70,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const chains = useRef(new Map<string, Promise<void>>());
 
-  function commit(next: Campaign[]) {
+  const commit = useCallback((next: Campaign[]) => {
     campaignsRef.current = next;
     setCampaigns(next);
-  }
+  }, []);
 
-  function mergeRemote(rows: ApiCampaign[]) {
+  const mergeRemote = useCallback((rows: ApiCampaign[]) => {
     persistedRef.current = true;
     setPersisted(true);
     const remote = rows.map(toCampaign);
@@ -85,7 +86,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     });
     const keptIds = new Set(kept.map((item) => item.id));
     commit([...kept, ...remote.filter((item) => !keptIds.has(item.id))]);
-  }
+  }, [commit]);
 
   function enqueue(id: string, task: () => Promise<void>) {
     const previous = chains.current.get(id) ?? Promise.resolve();
@@ -117,12 +118,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return () => {
       cancel = true;
     };
-  }, []);
+  }, [commit, mergeRemote]);
 
   useEffect(() => {
-    if (persisted) return;
+    if (!ready || persisted) return;
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(campaigns));
-  }, [campaigns, persisted]);
+  }, [campaigns, persisted, ready]);
 
   const store = useMemo<StudioStore>(
     () => ({
@@ -205,7 +206,6 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         const now = new Date().toISOString();
         const nextPlan: CreativePlan = {
           ...plan,
-          origin: "sample",
           status: "pending_approval",
         };
         commit(
@@ -297,7 +297,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         mergeRemote(await fetchCampaigns());
       },
     }),
-    [campaigns, persisted, ready],
+    [campaigns, persisted, ready, commit, mergeRemote],
   );
 
   return <StudioContext.Provider value={store}>{children}</StudioContext.Provider>;

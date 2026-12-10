@@ -38,30 +38,32 @@ export function CreativeDirector() {
   const [revising, setRevising] = useState(false);
   const [revisionError, setRevisionError] = useState("");
   const [images, setImages] = useState<ApiAsset[]>([]);
-  const [imagesReady, setImagesReady] = useState(false);
+  const [loadedCampaign, setLoadedCampaign] = useState("");
+  const [imageError, setImageError] = useState("");
+  const campaignId = campaign?.id;
+  const imagesReady = !persisted || loadedCampaign === campaignId;
 
   useEffect(() => {
-    const campaignId = campaign?.id;
-    if (!campaignId || !persisted) {
-      setImages([]);
-      setImagesReady(!persisted);
-      return;
-    }
+    if (!campaignId || !persisted) return;
     let cancel = false;
-    setImagesReady(false);
     fetchAssets(campaignId)
       .then((rows) => {
         if (cancel) return;
         setImages(rows.filter((row) => row.kind === "image"));
-        setImagesReady(true);
+        setLoadedCampaign(campaignId);
+        setImageError("");
       })
       .catch(() => {
-        if (!cancel) setImagesReady(true);
+        if (!cancel) {
+          setImages([]);
+          setImageError("This campaign’s images could not be loaded.");
+          setLoadedCampaign(campaignId);
+        }
       });
     return () => {
       cancel = true;
     };
-  }, [campaign?.id, persisted]);
+  }, [campaignId, persisted]);
 
   if (!ready) {
     return (
@@ -113,11 +115,12 @@ export function CreativeDirector() {
         <h2 className="font-display text-2xl tracking-tight">Images</h2>
         {!imagesReady ? (
           <Skeleton className="mt-6 h-64 w-full max-w-sm" />
-        ) : images.length ? (
+        ) : imageError ? <p role="alert" className="mt-4 text-sm">{imageError}</p> : images.length && persisted ? (
           <ul className="mt-6 grid gap-8 sm:grid-cols-2 lg:grid-cols-3">
             {images.map((image) => (
               <li key={image.id}>
                 <AssetFrame
+                  editId={image.id}
                   src={assetFileUrl(image.id)}
                   title={campaign.name}
                   meta={`${image.width ?? "—"}×${image.height ?? "—"}`}

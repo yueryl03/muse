@@ -36,8 +36,8 @@ services:
       - path: .env
         required: false
     environment:
-      MUSE_MODE: demo
-      MUSE_SPEND_LIMIT_USD: "25"
+      MUSE_MODE: ${MUSE_MODE:-demo}
+      MUSE_SPEND_LIMIT_USD: ${MUSE_SPEND_LIMIT_USD:-25}
       DATABASE_URL: postgresql+psycopg://muse:muse@postgres:5432/muse
       REDIS_URL: redis://redis:6379/0
       STORAGE_DIR: /app/storage
