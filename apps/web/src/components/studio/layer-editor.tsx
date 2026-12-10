@@ -4,8 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Check, Eye, EyeOff } from "lucide-react";
+import { Box, Check, Eye, EyeOff } from "lucide-react";
 import { primaryClass, secondaryClass } from "@/components/studio/buttons";
+import { LayerStackView } from "@/components/studio/layer-stack-view";
 import { PageHeader } from "@/components/studio/page-header";
 import { Skeleton } from "@/components/studio/skeleton";
 import {
@@ -30,7 +31,13 @@ const textures = {
   linen: "Linen",
   brushed: "Brushed",
 } as const;
-type View = "Composite" | "Selected layer" | "Saved image";
+const viewModes = [
+  { name: "Composite", slug: "" },
+  { name: "3D layers", slug: "3d" },
+  { name: "Selected layer", slug: "solo" },
+  { name: "Saved image", slug: "saved" },
+] as const;
+type View = (typeof viewModes)[number]["name"];
 
 export function LayerEditor({ assetId }: { assetId: string }) {
   const [doc, setDoc] = useState<LayerDocument | null>(null);
@@ -78,7 +85,19 @@ function Editor({ doc }: { doc: LayerDocument }) {
   const campaign = campaigns.find((item) => item.id === doc.asset.campaign_id);
   const [layers, setLayers] = useState(doc.layers);
   const [selected, setSelected] = useState(doc.layers.length > 1 ? 1 : 0);
-  const [view, setView] = useState<View>("Composite");
+  const modes = viewModes.filter(
+    (mode) => mode.slug !== "3d" || layers.length > 1,
+  );
+  const view =
+    modes.find((mode) => mode.slug === params.get("view"))?.name ?? "Composite";
+  const in3D = view === "3D layers";
+  function setView(next: View) {
+    const url = new URL(window.location.href);
+    const slug = viewModes.find((mode) => mode.name === next)?.slug;
+    if (slug) url.searchParams.set("view", slug);
+    else url.searchParams.delete("view");
+    window.history.replaceState(null, "", url);
+  }
   const [cursor, setCursor] = useState([0.5, 0.5]);
   const [points, setPoints] = useState<number[][] | null>(null);
   const [preview, setPreview] = useState<{
@@ -100,15 +119,13 @@ function Editor({ doc }: { doc: LayerDocument }) {
   const locked = busy || Boolean(jobId);
 
   useEffect(() => {
-    if (savedView) return;
+    if (savedView || in3D) return;
     const controller = new AbortController();
-    let url: string | undefined;
     const timer = setTimeout(async () => {
       try {
         const blob = await previewLayers(id, layers, solo, controller.signal);
         if (controller.signal.aborted) return;
-        url = URL.createObjectURL(blob);
-        setPreview({ url, layers, solo });
+        setPreview({ url: URL.createObjectURL(blob), layers, solo });
         setPreviewError("");
       } catch (cause) {
         if (!controller.signal.aborted)
@@ -120,9 +137,15 @@ function Editor({ doc }: { doc: LayerDocument }) {
     return () => {
       controller.abort();
       clearTimeout(timer);
-      if (url) URL.revokeObjectURL(url);
     };
-  }, [id, layers, savedView, solo]);
+  }, [id, layers, savedView, solo, in3D]);
+
+  useEffect(
+    () => () => {
+      if (preview) URL.revokeObjectURL(preview.url);
+    },
+    [preview],
+  );
 
   useEffect(() => {
     if (!jobId) return;
@@ -197,7 +220,7 @@ function Editor({ doc }: { doc: LayerDocument }) {
           action === "cut"
             ? await cutProduct(id, points!)
             : await saveLayerVariant(id, layers);
-        router.push(`/studio/library/${version.id}`);
+        router.push(`/studio/library/${version.id}${in3D ? "?view=3d" : ""}`);
       }
     } catch (cause) {
       setError(
@@ -231,121 +254,132 @@ function Editor({ doc }: { doc: LayerDocument }) {
       <div className="mt-6 grid gap-8 lg:grid-cols-[minmax(0,1.5fr)_minmax(240px,0.7fr)]">
         <section>
           <div className="mb-3 flex flex-wrap gap-1" aria-label="Preview mode">
-            {(["Composite", "Selected layer", "Saved image"] as const).map(
-              (mode) => (
-                <button
-                  key={mode}
-                  disabled={points !== null}
-                  aria-pressed={view === mode}
-                  onClick={() => setView(mode)}
-                  className={`rounded-sm px-3 py-2 text-sm ${view === mode ? "bg-ink text-canvas" : "text-ink-muted"}`}
-                >
-                  {mode}
-                </button>
-              ),
-            )}
+            {modes.map(({ name: mode }) => (
+              <button
+                key={mode}
+                disabled={points !== null}
+                aria-pressed={view === mode}
+                onClick={() => setView(mode)}
+                className={`inline-flex items-center gap-1.5 rounded-sm px-3 py-2 text-sm ${view === mode ? "bg-ink text-canvas" : "text-ink-muted"}`}
+              >
+                {mode === "3D layers" && <Box size={15} aria-hidden="true" />}
+                {mode}
+              </button>
+            ))}
           </div>
-          <div className="flex min-h-52 items-center justify-center overflow-hidden border border-line bg-bronze-soft">
-            <div
-              className="relative inline-flex max-w-full"
-              style={{
-                background:
-                  "repeating-conic-gradient(#e3dfda 0 25%, #f7f5f2 0 50%) 0 / 16px 16px",
-              }}
-            >
-              <Image
-                unoptimized
-                width={doc.asset.width ?? 640}
-                height={doc.asset.height ?? 800}
-                alt={`${campaign?.name ?? "Product image"} · ${view}`}
-                className="block h-auto max-h-[65vh] w-auto max-w-full object-contain"
-                src={savedView || !preview ? assetFileUrl(id) : preview.url}
-              />
-              {points !== null && (
-                <svg
-                  tabIndex={0}
-                  aria-label="Product outline. Use arrow keys to move and Enter to add a point."
-                  onKeyDown={(event) => {
-                    if (locked || points.length >= 128) return;
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      setPoints([...points, cursor]);
-                      return;
-                    }
-                    const step = event.shiftKey ? 0.05 : 0.01;
-                    const offsets: Record<string, number[]> = {
-                      ArrowLeft: [-step, 0],
-                      ArrowRight: [step, 0],
-                      ArrowUp: [0, -step],
-                      ArrowDown: [0, step],
-                    };
-                    const offset = offsets[event.key];
-                    if (offset) {
-                      event.preventDefault();
-                      setCursor(
-                        cursor.map((value, i) =>
-                          Math.min(1, Math.max(0, value + offset[i])),
-                        ),
-                      );
-                    }
-                  }}
-                  viewBox="0 0 1 1"
-                  preserveAspectRatio="none"
-                  className="group absolute inset-0 h-full w-full cursor-crosshair touch-manipulation"
-                  onClick={(event) => {
-                    if (locked || points.length >= 128) return;
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    setPoints([
-                      ...points,
-                      [
-                        (event.clientX - rect.left) / rect.width,
-                        (event.clientY - rect.top) / rect.height,
-                      ],
-                    ]);
-                  }}
-                >
-                  <circle
-                    className="hidden group-focus-visible:block"
-                    cx={cursor[0]}
-                    cy={cursor[1]}
-                    r=".012"
-                    fill="white"
-                    stroke="#372719"
-                    strokeWidth="2"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                  <polygon
-                    points={points.map((p) => p.join(",")).join(" ")}
-                    fill="#fff5"
-                    stroke="#372719"
-                    strokeWidth="2"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                  {points.map(([x, y], i) => (
-                    <ellipse
-                      key={i}
-                      cx={x}
-                      cy={y}
-                      rx=".006"
-                      ry=".006"
+          {in3D ? (
+            <LayerStackView
+              assetId={id}
+              originalLayers={doc.layers}
+              layers={layers}
+              selected={selected}
+              onSelect={setSelected}
+              ratio={(doc.asset.width || 640) / (doc.asset.height || 800)}
+            />
+          ) : (
+            <div className="flex min-h-52 items-center justify-center overflow-hidden border border-line bg-bronze-soft">
+              <div
+                className="relative inline-flex max-w-full"
+                style={{
+                  background:
+                    "repeating-conic-gradient(#e3dfda 0 25%, #f7f5f2 0 50%) 0 / 16px 16px",
+                }}
+              >
+                <Image
+                  unoptimized
+                  width={doc.asset.width ?? 640}
+                  height={doc.asset.height ?? 800}
+                  alt={`${campaign?.name ?? "Product image"} · ${view}`}
+                  className="block h-auto max-h-[65vh] w-auto max-w-full object-contain"
+                  src={savedView || !preview ? assetFileUrl(id) : preview.url}
+                />
+                {points !== null && (
+                  <svg
+                    tabIndex={0}
+                    aria-label="Product outline. Use arrow keys to move and Enter to add a point."
+                    onKeyDown={(event) => {
+                      if (locked || points.length >= 128) return;
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        setPoints([...points, cursor]);
+                        return;
+                      }
+                      const step = event.shiftKey ? 0.05 : 0.01;
+                      const offsets: Record<string, number[]> = {
+                        ArrowLeft: [-step, 0],
+                        ArrowRight: [step, 0],
+                        ArrowUp: [0, -step],
+                        ArrowDown: [0, step],
+                      };
+                      const offset = offsets[event.key];
+                      if (offset) {
+                        event.preventDefault();
+                        setCursor(
+                          cursor.map((value, i) =>
+                            Math.min(1, Math.max(0, value + offset[i])),
+                          ),
+                        );
+                      }
+                    }}
+                    viewBox="0 0 1 1"
+                    preserveAspectRatio="none"
+                    className="group absolute inset-0 h-full w-full cursor-crosshair touch-manipulation"
+                    onClick={(event) => {
+                      if (locked || points.length >= 128) return;
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      setPoints([
+                        ...points,
+                        [
+                          (event.clientX - rect.left) / rect.width,
+                          (event.clientY - rect.top) / rect.height,
+                        ],
+                      ]);
+                    }}
+                  >
+                    <circle
+                      className="hidden group-focus-visible:block"
+                      cx={cursor[0]}
+                      cy={cursor[1]}
+                      r=".012"
                       fill="white"
                       stroke="#372719"
-                      strokeWidth="1"
+                      strokeWidth="2"
                       vectorEffect="non-scaling-stroke"
                     />
-                  ))}
-                </svg>
-              )}
+                    <polygon
+                      points={points.map((p) => p.join(",")).join(" ")}
+                      fill="#fff5"
+                      stroke="#372719"
+                      strokeWidth="2"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    {points.map(([x, y], i) => (
+                      <ellipse
+                        key={i}
+                        cx={x}
+                        cy={y}
+                        rx=".006"
+                        ry=".006"
+                        fill="white"
+                        stroke="#372719"
+                        strokeWidth="1"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    ))}
+                  </svg>
+                )}
+              </div>
             </div>
-          </div>
-          {!savedView &&
+          )}
+          {!in3D &&
+            !savedView &&
             !previewError &&
             (preview?.layers !== layers || preview?.solo !== solo) && (
               <p role="status" className="mt-2 text-xs text-ink-muted">
                 Updating preview…
               </p>
             )}
-          {previewError && !savedView && (
+          {previewError && !in3D && !savedView && (
             <p role="alert" className="mt-2 text-sm text-danger">
               {previewError}
             </p>
@@ -473,7 +507,7 @@ function Editor({ doc }: { doc: LayerDocument }) {
                   {doc.can_decompose ? (
                     <>
                       <p className="text-sm leading-6 text-ink-muted">
-                        Auto-separation sends this saved image to Google and
+                        Auto-separation sends this saved image to Nano Banana 3 and
                         starts a paid job.
                       </p>
                       <button
@@ -486,8 +520,8 @@ function Editor({ doc }: { doc: LayerDocument }) {
                     </>
                   ) : (
                     <p className="text-xs leading-5 text-ink-muted">
-                      Auto-separation is available in live mode with a Gemini
-                      API key.
+                      Auto-separation is available in live mode with an OpenRouter
+                      or Gemini API key.
                     </p>
                   )}
                 </div>

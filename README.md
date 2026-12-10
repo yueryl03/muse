@@ -16,7 +16,8 @@ Leave `MUSE_MODE=demo` in the root `.env` for this walkthrough. Compose runs the
 1. Open the generation page and choose **Hale stoneware**, a sample campaign with an approved plan. [Open Generation](http://localhost:3000/studio/generation)
 2. Click **Generate image**. When the sample appears, click **Edit layers**.
 3. Select **Bottle**, choose a color, and change **Surface texture** to **Linen** or **Brushed**. Use **Selected layer** to inspect the bottle by itself and **Composite** to see it with the label and background.
-4. Click **Save as new version**. The new version opens with its layer settings. **Open source version** takes you back to the image you started from. **Download saved image** exports the saved composite.
+4. Open **3D layers** to inspect the stack in perspective. Drag to rotate, adjust **Layer spacing** to spread the planes apart, or click a plane to select it for editing.
+5. Click **Save as new version**. The new version opens with its layer settings. **Open source version** takes you back to the image you started from. **Download saved image** exports the saved composite.
 
 You can reopen versions from the asset library by searching for the campaign name. [Open the library](http://localhost:3000/studio/library)
 
@@ -24,7 +25,7 @@ You can reopen versions from the asset library by searching for the campaign nam
 
 Open **Edit layers** on a saved flat still. With **Trace product**, place points around the product edge and choose **Save cutout version**. Muse saves two complementary layers. Hiding the product reveals a transparent cutout in the background. Manual separation, color changes, texture previews, and variant saves run on the Muse API.
 
-**Separate with Nano Banana 3** is available for flat stills when the API is in live mode and has a Gemini key. For an approved campaign, this action sends the saved image to Google and starts a paid job. Muse requests three aligned 2K PNGs for the filled-in background, the product, and its details. It opens the result as a new editable version when the job finishes. The job URL lets you resume watching its progress after a refresh. [Google’s layer decomposition guide](https://aistudio.google.com/docs/image-generation#layer-decomposition)
+**Separate with Nano Banana 3** is available for flat stills when the API is in live mode and has an OpenRouter or Gemini key. For an approved campaign, this action sends the saved image to Nano Banana 3 and starts a paid job. Muse requests three aligned 2K PNGs for the filled-in background, the product, and its details. It opens the result as a new editable version when the job finishes. The job URL lets you resume watching its progress after a refresh. [Google’s layer decomposition guide](https://aistudio.google.com/docs/image-generation#layer-decomposition)
 
 ## Configure live providers
 
@@ -32,10 +33,10 @@ Set `MUSE_MODE=live` in the root `.env` and configure the server-side credential
 
 - **Creative direction** uses an OpenAI-compatible chat endpoint. Set `LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_MODEL`. The planner can use uploaded JPEG, PNG, and WebP references to draft the direction.
 - **Still generation** uses Seedream through OpenRouter. Set `OPENROUTER_API_KEY`. The default `OPENROUTER_IMAGE_MODEL` is `bytedance-seed/seedream-5-5`. The adapter sends the approved campaign’s generation prompt. Start each job from **Generation**.
-- **Automatic layer separation** uses `GEMINI_API_KEY` with Google’s `gemini-nano-banana-3` model. A saved eligible image can be separated independently of OpenRouter.
+- **Automatic layer separation** uses OpenRouter’s `google/gemini-nano-banana-3` when `OPENROUTER_LAYER_API_KEY` is set. With that field empty, Muse uses `GEMINI_API_KEY` for direct Google access if set, then `OPENROUTER_API_KEY` otherwise. Keep keys in the backend environment. [OpenRouter model](https://openrouter.ai/google/gemini-nano-banana-3)
 - **Image evaluation** uses `LLM_VISION_MODEL` with the chat endpoint and key. The studio shows heuristic scores alongside human reviews. A mean below 0.70 can trigger prompt refinement. A producer decides when to start another generation.
 
-**Monitoring** shows recorded job status, latency, and available cost data. Live jobs check `MUSE_RATE_LIMIT_PER_MINUTE` and `MUSE_SPEND_LIMIT_USD`. The spend check uses recorded reported or estimated costs. Charges with unknown cost, including Gemini separation jobs, are excluded from that total.
+**Monitoring** shows recorded job status, latency, and available cost data. Live jobs check `MUSE_RATE_LIMIT_PER_MINUTE` and `MUSE_SPEND_LIMIT_USD`. The spend check uses recorded reported or estimated costs. The total includes OpenRouter separation costs when the response reports them, including charges for unusable output. Jobs with unknown cost are excluded.
 
 ## Develop locally
 

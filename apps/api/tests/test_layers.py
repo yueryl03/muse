@@ -134,3 +134,46 @@ def test_phone_image_orientation_matches_the_preview_and_saved_version(tmp_path)
     style = [LayerStyle(color="#773355")]
     assert render(storage, items, style, preview=True).size == (450, 900)
     assert render(storage, items, style).size == (600, 1200)
+
+
+@pytest.mark.parametrize("opaque", [False, True])
+def test_openrouter_split_bills_once_and_preserves_model_and_source(tmp_path, monkeypatch, opaque):
+    calls = []
+
+    def post(url, headers, json, timeout):
+        assert url == "https://openrouter.ai/api/v1/chat/completions"
+        assert headers["Authorization"] == "Bearer layer-key"
+        assert json["model"] == "google/gemini-nano-banana-3"
+        content = json["messages"][0]["content"]
+        assert content[0]["image_url"]["url"].startswith("data:image/png;base64,")
+        assert content[1]["text"] == gemini_layers.PROMPT
+        assert json["image_config"] == {"aspect_ratio": "4:3", "image_size": "2K"}
+        calls.append(url)
+        blocks = gemini_reply(url, opaque=opaque).json()["steps"][0]["content"]
+        images = [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + b["data"]}}
+                  for b in blocks if b["type"] == "image"]
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "id": "or-request", "choices": [{"message": {"images": images}}], "usage": {"cost": 0.16},
+        })
+
+    monkeypatch.setattr(gemini_layers.httpx, "post", post)
+    with build_client(tmp_path, muse_mode="live", openrouter_layer_api_key="layer-key",
+                      openrouter_api_key="still-key", muse_auto_generate=True) as client:
+        path = flat_asset(client)
+        assert client.get(f"{path}/layers").json()["can_decompose"]
+        response = client.post(f"{path}/decompose", headers={"Idempotency-Key": "or-test"})
+        assert response.status_code == 201
+        job_id = response.json()["id"]
+        assert client.post(f"{path}/decompose", headers={"Idempotency-Key": "or-test"}).json()["id"] == job_id
+        job = client.get(f"/v1/jobs/{job_id}").json()
+        assert len(calls) == 1 and job["attempt"] == 1
+        assert job["provider"] == "OpenRouter" and job["model_id"] == gemini_layers.OPENROUTER_MODEL
+        assert job["actual_cost_usd"] == 0.16 and job["provider_request_id"] == "or-request"
+        assets = [asset for asset in client.get("/v1/assets").json() if asset["job_id"] == job_id]
+        if opaque:
+            assert job["status"] == "failed" and not assets
+        else:
+            assert job["status"] == "succeeded"
+            doc = client.get(f"/v1/assets/{assets[0]['id']}/layers").json()
+            assert doc["source_asset_id"] == "old-still"
+            assert [item["name"] for item in doc["layers"]] == ["Background", "Product", "Details"]

@@ -53,8 +53,10 @@ def decompose_asset(
     asset = session.get(Asset, asset_id)
     if asset is None or asset.kind != "image":
         raise HTTPException(status_code=404, detail="Source image not found.")
+    provider = gemini_layers.layer_provider(request.app.state.settings)
     body = GenerationIn(
-        campaign_id=asset.campaign_id, provider="Google Gemini", model_id=gemini_layers.MODEL,
+        campaign_id=asset.campaign_id, provider=provider or "Google Gemini",
+        model_id=gemini_layers.OPENROUTER_MODEL if provider == "OpenRouter" else gemini_layers.MODEL,
         modality="image", prompt_snapshot=gemini_layers.PROMPT, parameters={"layer_source_id": asset.id},
     )
     return _enqueue(body, response, session, request, background, idempotency_key)
@@ -104,8 +106,8 @@ def _enqueue(
             detail="FLUX.2 pro is not configured. Live stills use Seedream through OpenRouter.",
         )
     if source_id:
-        if settings.mode != "live" or not settings.gemini_api_key.strip():
-            raise HTTPException(status_code=409, detail="Auto-separation needs live mode and GEMINI_API_KEY.")
+        if not gemini_layers.layer_provider(settings):
+            raise HTTPException(status_code=409, detail="Auto-separation needs live mode and an OpenRouter or Gemini API key.")
     else:
         try:
             provider_for(settings)

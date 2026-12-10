@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import gemini_layers
-from app.image_types import GenerationError, ImageResult
+from app.image_types import GenerationError, ImageResult, reported_cost
 from app.config import Settings
 from app.evaluator import settle_evaluation
 from app.layers import LayerStyle, png
@@ -121,7 +121,7 @@ class OpenRouterImageProvider:
             if sniffed is None:
                 raise GenerationError("OpenRouter returned a file that is not a JPEG, PNG, or WebP image.")
             media_type, width, height = inspect_image(downloaded, sniffed)
-            cost, source = _cost(body)
+            cost, source = reported_cost(body)
             request_id = body.get("id")
             return ImageResult(
                 data=downloaded,
@@ -175,7 +175,7 @@ def execute_generation(
         job.status = "running"
         job.started_at = utcnow()
         job.attempt = 0
-        source_id = job.parameters.get("layer_source_id") if job.provider == "Google Gemini" else None
+        source_id = job.parameters.get("layer_source_id")
         campaign = None if source_id else session.get(Campaign, job.campaign_id)
         if campaign is not None and campaign.status == "ready":
             campaign.status = "generating"
@@ -203,12 +203,21 @@ def execute_generation(
             try:
                 if source_id:
                     source = session.get(Asset, source_id)
-                    if settings.mode != "live" or not settings.gemini_api_key.strip():
-                        raise GenerationError("Layer decomposition needs live mode and GEMINI_API_KEY.")
+                    if settings.mode != "live":
+                        raise GenerationError("Layer separation needs live mode.")
                     if source is None or source.campaign_id != job.campaign_id:
                         raise GenerationError("Source image not found.")
-                    result = gemini_layers.decompose(storage.path_for(source.storage_key).read_bytes(),
-                                       source.mime_type, settings.gemini_api_key.strip())
+                    data = storage.path_for(source.storage_key).read_bytes()
+                    if job.provider == "OpenRouter":
+                        key = settings.openrouter_layer_api_key.strip() or settings.openrouter_api_key.strip()
+                        if not key:
+                            raise GenerationError("Missing OpenRouter layer API key.")
+                        result = gemini_layers.decompose_openrouter(data, source.mime_type, key)
+                    else:
+                        key = settings.gemini_api_key.strip()
+                        if not key:
+                            raise GenerationError("Missing Gemini API key.")
+                        result = gemini_layers.decompose(data, source.mime_type, key)
                 else:
                     result = provider_for(settings).generate(job.prompt_snapshot)
                 error = None
@@ -280,7 +289,7 @@ def execute_generation(
         job.actual_cost_usd = result.cost_usd
         job.cost_source = result.cost_source
         job.provider_request_id = result.provider_request_id
-        if job.provider != "Google Gemini":
+        if not source_id:
             job.model_id = _model_id(settings, job.model_id)
         session.add(
             ApiUsage(
@@ -288,7 +297,7 @@ def execute_generation(
                 provider=job.provider,
                 model_id=job.model_id,
                 metric="images",
-                quantity=Decimal("1"),
+                quantity=Decimal(len(result.layers)) if source_id else Decimal("1"),
                 cost_usd=result.cost_usd,
                 simulated=result.origin == "sample",
                 recorded_at=utcnow(),
@@ -341,6 +350,10 @@ def _fail(session: Session, job: GenerationJob, exc: GenerationError, started: f
         session.commit()
         return
     job.status = "timed_out" if exc.timed_out else "failed"
+    if exc.cost_usd is not None:
+        job.actual_cost_usd = exc.cost_usd
+        job.cost_source = "reported"
+    job.provider_request_id = exc.provider_request_id
     job.error_code = exc.code
     job.error_message = exc.message[:500]
     job.finished_at = utcnow()
@@ -415,21 +428,6 @@ def _download(client: httpx.Client, url: str) -> bytes:
             timed_out=response.status_code == 408,
         )
     return response.content
-
-
-def _cost(body: dict) -> tuple[Decimal | None, str]:
-    usage = body.get("usage")
-    raw = None
-    if isinstance(usage, dict):
-        raw = usage.get("cost")
-    if raw is None:
-        raw = body.get("cost")
-    if raw is None:
-        return None, "unknown"
-    try:
-        return Decimal(str(raw)), "reported"
-    except (ArithmeticError, ValueError):
-        return None, "unknown"
 
 
 def _error_code(response: httpx.Response) -> str:

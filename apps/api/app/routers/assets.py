@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.deps import SessionDep, SettingsDep, StorageDep
+from app.gemini_layers import layer_provider
 from app.layers import Cutout, LayerEdit, LayerStyle, cut_product, items_for, png, read_layer, render
 from app.models import Asset
 from app.schemas import AssetOut
@@ -52,7 +53,7 @@ def layer_document(asset_id: str, session: SessionDep, settings: SettingsDep) ->
         "asset": AssetOut.model_validate(asset),
         "layers": [{"name": item["name"], **LayerStyle.model_validate(item).model_dump()} for item in items],
         "source_asset_id": (asset.layer_stack or {}).get("source_asset_id"),
-        "can_decompose": settings.mode == "live" and bool(settings.gemini_api_key.strip()),
+        "can_decompose": layer_provider(settings) is not None,
     }
 
 

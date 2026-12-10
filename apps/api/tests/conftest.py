@@ -76,7 +76,7 @@ def build_client(tmp_path, **overrides: object) -> Iterator[TestClient]:
         "muse_auto_generate": False,
     }
     values.update(overrides)
-    settings = Settings(**values)  # type: ignore[arg-type]
+    settings = Settings(_env_file=None, **values)  # type: ignore[arg-type]
     application = create_app(settings)
     Base.metadata.create_all(application.state.engine)
     with TestClient(application) as client:
